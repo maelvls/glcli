@@ -171,7 +171,12 @@ url}, with the title cut after --max-chars and the body after twice that.`,
 					tr = inbox.Tracker{}
 				}
 				if !ok || err != nil {
+					// Saved now, so that a watch stopped before its first
+					// look still resumes from here, not from a later now.
 					tr.Since = rt.Now().Round(0)
+					if err := state.Save(path, &tr); err != nil {
+						rt.Notef("cannot save the state file %s: %v", path, err)
+					}
 				}
 			default:
 				tr.Since = rt.Now().Round(0)
@@ -188,7 +193,7 @@ url}, with the title cut after --max-chars and the body after twice that.`,
 				// warnings, and noting none would print them all again.
 				warned.note(rt, rt.TakeWarnings())
 				looked = true
-				items = tr.SkipUnread(items, res.unread)
+				items = tr.SkipUnread(items, res.unread, rt.Now().Round(0))
 				for _, it := range tr.New(items, rt.Now().Round(0)) {
 					if err := printLine(rt, inbox.Brief(it, maxChars)); err != nil {
 						return err

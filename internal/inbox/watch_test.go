@@ -76,7 +76,7 @@ func TestTrackerSkipsStaleTodoOfUnreadMR(t *testing.T) {
 	// reason never seen. It is not new.
 	stale := Item{Kind: "todo", URL: "a", At: tm(10), Reasons: []string{"todo:mentioned"}}
 	unknown := Item{Kind: "todo", URL: "z", At: tm(10), Reasons: []string{"todo:mentioned"}}
-	got := urls(tr.New(tr.SkipUnread([]Item{stale, unknown}, []string{"a", "z"}), tm(31)))
+	got := urls(tr.New(tr.SkipUnread([]Item{stale, unknown}, []string{"a", "z"}, tm(31)), tm(31)))
 	if got != "z@todo:mentioned" {
 		t.Errorf("printed %q, want only z (never seen)", got)
 	}
@@ -104,5 +104,22 @@ func TestBriefCutsLongText(t *testing.T) {
 	}
 	if l.URL != "u" {
 		t.Errorf("url lost")
+	}
+}
+
+func TestTrackerAppliesSinceToMRsUnreadOnTheFirstLook(t *testing.T) {
+	tr := Tracker{Since: tm(10)}
+	// First look: "a" cannot be read; its stale to-do is listed alone.
+	first := []Item{{Kind: "todo", URL: "a", At: tm(2), Reasons: []string{"todo:mentioned"}}}
+	if got := urls(tr.New(tr.SkipUnread(first, []string{"a"}, tm(20)), tm(20))); got != "" {
+		t.Errorf("first look printed %q", got)
+	}
+	// Once read, its old items are known, not new.
+	if got := urls(tr.New(tr.SkipUnread([]Item{item("a", 5, "review_requested")}, nil, tm(22)), tm(22))); got != "" {
+		t.Errorf("a late merge request with old items printed %q", got)
+	}
+	// A merge request that shows up later is new, whatever its "at".
+	if got := urls(tr.New([]Item{item("a", 5, "review_requested"), item("b", 1, "review_requested")}, tm(24))); got != "b@review_requested" {
+		t.Errorf("printed %q, want b", got)
 	}
 }
