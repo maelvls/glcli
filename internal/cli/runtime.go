@@ -338,3 +338,51 @@ func ParseSince(s string, now time.Time) (time.Time, error) {
 	}
 	return time.Time{}, fmt.Errorf("cannot read %q as a time: use 30m, 12h, 2d, 2026-11-26, 2026-11-26T14:30 or an RFC 3339 timestamp", s)
 }
+
+// Line writes v on stdout as one line of pruned JSON, even on a terminal:
+// the watch commands print one line per event.
+func (r *Runtime) Line(v any) error {
+	b, err := output.MarshalCompact(v)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(r.Stdout, "%s\n", b)
+	return err
+}
+
+// Watch calls step every interval until ctx ends or step fails with an
+// error that fatal accepts. Other errors (network down, GitLab failing, a
+// merge request that could not be read) are noted on stderr, once until
+// step succeeds again, and the watch goes on.
+func (r *Runtime) Watch(ctx context.Context, interval time.Duration, step func() error, fatal func(error) bool) error {
+	failing := ""
+	for {
+		err := step()
+		switch {
+		case err == nil:
+			if failing != "" {
+				r.Notef("GitLab answers again")
+				failing = ""
+			}
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case fatal(err):
+			return err
+		case failing != err.Error():
+			r.Notef("%v (trying again every %s)", err, interval)
+			failing = err.Error()
+		}
+		if err := r.sleepUntil(ctx, r.Now().Round(0).Add(interval)); err != nil {
+			return err
+		}
+	}
+}
+
+// TakeWarnings returns the warnings not printed yet, and forgets them.
+func (r *Runtime) TakeWarnings() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	w := r.warnings
+	r.warnings = nil
+	return w
+}

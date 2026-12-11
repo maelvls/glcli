@@ -10,8 +10,10 @@ there is nothing to log in to.
 ```sh
 glcli inbox                        # what waits on me across all projects
 glcli inbox wait                   # block until something new waits on me
+glcli inbox watch                  # one JSON line per new inbox item, never exits
 glcli mr get <mr>                  # state of a merge request, with a cursor
 glcli mr wait <mr> --cursor <c>    # block until a push, comment, resolve, approval or merge
+glcli mr watch <mr>                # one JSON line per event, until merged or closed
 glcli mr discussions <mr>          # threads
 glcli pipeline wait <mr>           # block until the head pipeline and its downstream ones finish
 ```
@@ -34,6 +36,29 @@ glcli does those once:
   authored, and says why each one waits on me.
 - `pipeline wait` follows trigger jobs into downstream pipelines and
   prints the end of the logs of the failed jobs.
+
+## Streaming under a monitor
+
+`inbox watch` and `mr watch` print one short line of JSON per new event,
+flushed on its own, and keep going: run them under something that turns
+each stdout line into a notification, such as Claude Code's Monitor tool:
+
+```json
+{"command": "glcli inbox watch", "timeout_ms": 1800000}
+{"command": "glcli mr watch https://gitlab.com/group/project/-/merge_requests/123", "timeout_ms": 1800000}
+```
+
+When the monitor ends after 30 minutes, start the same command again: a
+state file under `~/.local/state/glcli` (one per host or merge request,
+and per filter flags) remembers what was printed, so the new run prints
+only what came after, including what happened in between. The first run
+starts from now (`glcli inbox` lists what already waits). `--since`
+(inbox) or `--cursor` (mr) starts from an explicit point instead, and
+`--no-state` neither reads nor writes the state file.
+
+`mr watch` exits 0 after printing the `state` line of a merge or close.
+Network errors and GitLab failures are noted on stderr and the watch goes
+on; a rejected token prints `{"kind":"error",...}` and exits 1.
 
 ## Install
 

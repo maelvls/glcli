@@ -156,7 +156,7 @@ todo_ids, body}], checked_at}.`,
 	}
 	addInboxFlags(cmd, &f)
 	cmd.Flags().BoolVar(&f.all, "all", false, "Also list the merge requests that wait on nobody but their author or other reviewers")
-	cmd.AddCommand(newInboxWait(rt))
+	cmd.AddCommand(newInboxWait(rt), newInboxWatch(rt))
 	return cmd
 }
 
