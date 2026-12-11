@@ -18,7 +18,7 @@ func newMR(rt *cli.Runtime) *cobra.Command {
 		Use:   "mr",
 		Short: "Read and wait on merge requests",
 	}
-	cmd.AddCommand(newMRGet(rt), newMRWait(rt), newMRDiscussions(rt))
+	cmd.AddCommand(newMRGet(rt), newMRWait(rt), newMRWatch(rt), newMRDiscussions(rt))
 	return cmd
 }
 
