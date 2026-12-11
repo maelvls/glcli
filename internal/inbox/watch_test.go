@@ -114,6 +114,10 @@ func TestTrackerAppliesSinceToMRsUnreadOnTheFirstLook(t *testing.T) {
 	if got := urls(tr.New(tr.SkipUnread(first, []string{"a"}, tm(20)), tm(20))); got != "" {
 		t.Errorf("first look printed %q", got)
 	}
+	// Still unread on the second look: its to-do stays out, still late.
+	if got := urls(tr.New(tr.SkipUnread(first, []string{"a"}, tm(21)), tm(21))); got != "" {
+		t.Errorf("second look printed %q", got)
+	}
 	// Once read, its old items are known, not new.
 	if got := urls(tr.New(tr.SkipUnread([]Item{item("a", 5, "review_requested")}, nil, tm(22)), tm(22))); got != "" {
 		t.Errorf("a late merge request with old items printed %q", got)

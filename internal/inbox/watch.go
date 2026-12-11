@@ -111,7 +111,8 @@ func (t *Tracker) SkipUnread(items []Item, unread []string, now time.Time) []Ite
 	var out []Item
 	for _, it := range items {
 		_, known := t.Items[it.URL]
-		if (known || !t.Started) && slices.Contains(unread, it.URL) {
+		_, late := t.Late[it.URL]
+		if (known || late || !t.Started) && slices.Contains(unread, it.URL) {
 			continue
 		}
 		out = append(out, it)
