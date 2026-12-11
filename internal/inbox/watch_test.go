@@ -69,6 +69,19 @@ func TestTrackerResumesFromSavedState(t *testing.T) {
 	}
 }
 
+func TestTrackerSkipsStaleTodoOfUnreadMR(t *testing.T) {
+	tr := Tracker{}
+	tr.New([]Item{item("a", 20, "new_replies")}, tm(30))
+	// a could not be read: its stale to-do item shows up alone, with a
+	// reason never seen. It is not new.
+	stale := Item{Kind: "todo", URL: "a", At: tm(10), Reasons: []string{"todo:mentioned"}}
+	unknown := Item{Kind: "todo", URL: "z", At: tm(10), Reasons: []string{"todo:mentioned"}}
+	got := urls(tr.New(tr.SkipUnread([]Item{stale, unknown}, []string{"a", "z"}), tm(31)))
+	if got != "z@todo:mentioned" {
+		t.Errorf("printed %q, want only z (never seen)", got)
+	}
+}
+
 func TestTrackerForgetsLongGoneItems(t *testing.T) {
 	tr := Tracker{}
 	tr.New([]Item{item("a", 5, "review_requested")}, tm(10))

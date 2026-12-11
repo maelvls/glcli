@@ -41,7 +41,7 @@ func Brief(e Event, ref, mrURL string, maxChars int) Line {
 	l := Line{Kind: e.Kind, Ref: ref, At: e.At, By: e.By, Mine: e.Mine, URL: mrURL}
 	switch e.Kind {
 	case "push":
-		l.SHA, l.RebaseOnly, l.Commits = short(e.SHA), e.RebaseOnly, len(e.Commits)
+		l.SHA, l.RebaseOnly, l.Commits = short(e.SHA), e.RebaseOnly, max(e.commitCount, len(e.Commits))
 		if n := len(e.Commits); n > 0 {
 			l.Commit = Truncate(OneLine(e.Commits[n-1].Title), maxChars)
 		}

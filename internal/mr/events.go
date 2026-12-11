@@ -33,6 +33,9 @@ type Event struct {
 	BaseMoved  bool         `json:"base_moved,omitempty"`
 	Commits    []CommitView `json:"commits,omitempty"`
 	CompareURL string       `json:"compare_url,omitempty"`
+	// commitCount is how many commits the push brought: Commits keeps
+	// only the newest 20.
+	commitCount int
 
 	// comment
 	Comment *CommentView `json:"comment,omitempty"`
@@ -157,9 +160,9 @@ func (d *Differ) Events(ctx context.Context, prev Cursor, s *Snapshot) ([]Event,
 			if e.BaseMoved && len(s.Versions) > 0 {
 				from = s.Versions[0].BaseCommitSHA
 			}
-			commits, err := d.newCommits(ctx, s, from)
+			commits, n, err := d.newCommits(ctx, s, from)
 			if err == nil {
-				e.Commits = commits
+				e.Commits, e.commitCount = commits, n
 			}
 		}
 		for _, dsc := range s.Discussions {
@@ -316,22 +319,25 @@ func position(p *gitlab.Position) (string, int) {
 	return file, 0
 }
 
-func (d *Differ) newCommits(ctx context.Context, s *Snapshot, from string) ([]CommitView, error) {
+// newCommits returns the newest 20 commits from "from" to the head, and
+// how many there are.
+func (d *Differ) newCommits(ctx context.Context, s *Snapshot, from string) ([]CommitView, int, error) {
 	var cmp struct {
 		Commits []gitlab.Commit `json:"commits"`
 	}
 	q := url.Values{"from": {from}, "to": {s.MR.SHA}, "straight": {"false"}}
 	if err := d.Client.Get(ctx, "projects/"+strconv.Itoa(s.MR.ProjectID)+"/repository/compare", q, &cmp); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var out []CommitView
 	for _, c := range cmp.Commits {
 		out = append(out, CommitView{SHA: c.ShortID, Title: c.Title, Author: c.AuthorName})
 	}
-	if len(out) > 20 {
-		out = out[len(out)-20:]
+	n := len(out)
+	if n > 20 {
+		out = out[n-20:]
 	}
-	return out, nil
+	return out, n, nil
 }
 
 // hash returns the patch ID of the changes between base and head. It

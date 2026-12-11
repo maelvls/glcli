@@ -26,6 +26,28 @@ func authFailed(err error) bool {
 	return gitlab.IsStatus(err, 401) || gitlab.IsStatus(err, 403)
 }
 
+// outputError is a failed write on stdout: no retry will fix it, and
+// retrying would print again (mr) or lose (inbox) what was being printed.
+type outputError struct{ error }
+
+// printLine is rt.Line, with its error marked as an outputError.
+func printLine(rt *cli.Runtime, v any) error {
+	if err := rt.Line(v); err != nil {
+		return outputError{err}
+	}
+	return nil
+}
+
+// stopsWatch reports the errors that end a watch at any time: a rejected
+// token, a usage error, stdout gone.
+func stopsWatch(err error) bool {
+	var (
+		usage usageError
+		out   outputError
+	)
+	return authFailed(err) || errors.As(err, &usage) || errors.As(err, &out)
+}
+
 // errorLine is printed on stdout before a watch exits on an error, so
 // that an agent reading only stdout learns why the stream ended.
 type errorLine struct {
@@ -66,10 +88,17 @@ func (w *warningsOnce) note(rt *cli.Runtime, warnings []string) {
 	w.last = cur
 }
 
-func sortedCopy(ss []string) []string {
-	out := slices.Clone(ss)
+// stateKey renders a list flag for a state file name, the same whatever
+// the order and the repeats: "--role todo,review" and "--role
+// review,todo,todo" are the same watch, and so are "--ignore-author @bob"
+// and "--ignore-author bob" (the @ is dropped when filtering, too).
+func stateKey(ss []string) string {
+	out := make([]string, 0, len(ss))
+	for _, s := range ss {
+		out = append(out, strings.TrimPrefix(s, "@"))
+	}
 	slices.Sort(out)
-	return out
+	return strings.Join(slices.Compact(out), ",")
 }
 
 func newInboxWatch(rt *cli.Runtime) *cobra.Command {
@@ -123,12 +152,12 @@ url}, with the title cut after --max-chars and the body after twice that.`,
 			}
 			host, err := rt.DefaultHost()
 			if err != nil {
-				return err
+				return endWatch(rt, err)
 			}
 			path := ""
 			if !noState {
-				if path, err = state.Path("inbox", host, strings.Join(sortedCopy(f.roles), ","), strings.Join(sortedCopy(f.ignore), ",")); err != nil {
-					return err
+				if path, err = state.Path("inbox", strings.ToLower(host), stateKey(f.roles), stateKey(f.ignore)); err != nil {
+					return endWatch(rt, err)
 				}
 			}
 			var tr inbox.Tracker
@@ -151,14 +180,17 @@ url}, with the title cut after --max-chars and the body after twice that.`,
 			looked := false
 			err = rt.Watch(ctx, interval, func() error {
 				rt.ResetWarnings()
-				_, items, err := collectInbox(ctx, rt, f)
-				warned.note(rt, rt.TakeWarnings())
+				res, items, err := collectInbox(ctx, rt, f)
 				if err != nil {
 					return err
 				}
+				// Only after a look that worked: a failed look has no
+				// warnings, and noting none would print them all again.
+				warned.note(rt, rt.TakeWarnings())
 				looked = true
+				items = tr.SkipUnread(items, res.unread)
 				for _, it := range tr.New(items, rt.Now().Round(0)) {
-					if err := rt.Line(inbox.Brief(it, maxChars)); err != nil {
+					if err := printLine(rt, inbox.Brief(it, maxChars)); err != nil {
 						return err
 					}
 				}
@@ -169,8 +201,7 @@ url}, with the title cut after --max-chars and the body after twice that.`,
 				}
 				return nil
 			}, func(err error) bool {
-				var usage usageError
-				return authFailed(err) || errors.As(err, &usage) || (!looked && !gitlab.IsTransient(err))
+				return stopsWatch(err) || (!looked && !gitlab.IsTransient(err))
 			})
 			if ctx.Err() != nil {
 				return err
@@ -265,17 +296,22 @@ merge request.`,
 					return usageError{err}
 				}
 			}
-			m, err := openMR(ctx, rt, args[0], ignore)
+			// Only the reference is read here: the token's user (GET /user
+			// for a token from the environment) is read in the loop, so
+			// that a network down at start is waited out like any other.
+			r, err := rt.MR(args[0])
 			if err != nil {
-				return endWatch(rt, err)
+				return usageError{err}
 			}
-			name := m.ref.Host + "/" + m.ref.String()
+			// GitLab paths ignore case: Group/Project!1 is group/project!1.
+			name := strings.ToLower(r.Host + "/" + r.String())
 			path := ""
 			if !noState {
-				if path, err = state.Path("mr", name, strings.Join(sortedCopy(on), ","), strconv.FormatBool(includeMine), strings.Join(sortedCopy(ignore), ",")); err != nil {
-					return err
+				if path, err = state.Path("mr", name, stateKey(on), strconv.FormatBool(includeMine), stateKey(ignore)); err != nil {
+					return endWatch(rt, err)
 				}
 			}
+			fromState := false
 			if !haveCursor && path != "" {
 				var st mrWatchState
 				ok, err := state.Load(path, &st)
@@ -286,7 +322,7 @@ merge request.`,
 				case err != nil:
 					rt.Notef("cannot read the state file %s, starting from now: %v", path, err)
 				case ok:
-					haveCursor = true
+					haveCursor, fromState = true, true
 				}
 			}
 			save := func(c mr.Cursor) {
@@ -297,10 +333,20 @@ merge request.`,
 					rt.Notef("cannot save the state file %s: %v", path, err)
 				}
 			}
-			d := &mr.Differ{Client: m.client, People: m.people, MaxBodyChars: 0}
-			var warned warningsOnce
+			var (
+				m      *mrContext
+				d      *mr.Differ
+				warned warningsOnce
+			)
 			looked := false
 			err = rt.Watch(ctx, interval, func() error {
+				if m == nil {
+					mc, err := openMR(ctx, rt, args[0], ignore)
+					if err != nil {
+						return err
+					}
+					m, d = mc, &mr.Differ{Client: mc.client, People: mc.people, MaxBodyChars: 0}
+				}
 				s, err := mr.Fetch(ctx, m.client, m.ref)
 				if err != nil {
 					return err
@@ -308,6 +354,16 @@ merge request.`,
 				warnTruncated(rt, s)
 				warned.note(rt, rt.TakeWarnings())
 				final := s.MR.State == "merged" || s.MR.State == "closed"
+				if fromState {
+					// A state file that names another merge request (the
+					// project was moved and its path reused) would stop
+					// every run on the same usage error: start from now.
+					fromState = false
+					if err := prev.Check(s); err != nil {
+						rt.Notef("the state file %s is about another merge request, starting from now", path)
+						haveCursor = false
+					}
+				}
 				if !haveCursor {
 					// The first look without a cursor: start from now.
 					if s.Unsettled {
@@ -317,7 +373,7 @@ merge request.`,
 					save(prev)
 					if final {
 						rt.Notef("the merge request is already %s: nothing more will happen to it", s.MR.State)
-						if err := rt.Line(mr.Line{Kind: "state", Ref: s.Ref.String(), State: s.MR.State, URL: s.MR.WebURL}); err != nil {
+						if err := printLine(rt, mr.Line{Kind: "state", Ref: s.Ref.String(), State: s.MR.State, URL: s.MR.WebURL}); err != nil {
 							return err
 						}
 						return errWatchDone
@@ -342,7 +398,7 @@ merge request.`,
 						continue
 					}
 					printedState = printedState || endsIt
-					if err := rt.Line(mr.Brief(e, s.Ref.String(), s.MR.WebURL, maxChars)); err != nil {
+					if err := printLine(rt, mr.Brief(e, s.Ref.String(), s.MR.WebURL, maxChars)); err != nil {
 						return err
 					}
 				}
@@ -352,7 +408,7 @@ merge request.`,
 					if !printedState {
 						// Already merged or closed when the cursor was taken.
 						rt.Notef("the merge request is already %s: nothing more will happen to it", s.MR.State)
-						if err := rt.Line(mr.Line{Kind: "state", Ref: s.Ref.String(), State: s.MR.State, URL: s.MR.WebURL}); err != nil {
+						if err := printLine(rt, mr.Line{Kind: "state", Ref: s.Ref.String(), State: s.MR.State, URL: s.MR.WebURL}); err != nil {
 							return err
 						}
 					}
@@ -360,8 +416,7 @@ merge request.`,
 				}
 				return nil
 			}, func(err error) bool {
-				var usage usageError
-				return errors.Is(err, errWatchDone) || authFailed(err) || errors.As(err, &usage) || (!looked && !gitlab.IsTransient(err))
+				return errors.Is(err, errWatchDone) || stopsWatch(err) || (!looked && !gitlab.IsTransient(err))
 			})
 			if ctx.Err() != nil {
 				return err

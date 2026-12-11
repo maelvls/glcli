@@ -36,3 +36,12 @@ func TestWatchUsageErrorsExit2(t *testing.T) {
 		}
 	}
 }
+
+func TestStateKeyIgnoresOrderRepeatsAndAt(t *testing.T) {
+	if a, b := stateKey([]string{"todo", "review", "todo"}), stateKey([]string{"review", "todo"}); a != b {
+		t.Errorf("%q != %q", a, b)
+	}
+	if a, b := stateKey([]string{"@bob"}), stateKey([]string{"bob"}); a != b {
+		t.Errorf("%q != %q", a, b)
+	}
+}

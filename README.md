@@ -44,8 +44,8 @@ flushed on its own, and keep going: run them under something that turns
 each stdout line into a notification, such as Claude Code's Monitor tool:
 
 ```json
-{"command": "glcli inbox watch", "timeout_ms": 1800000}
-{"command": "glcli mr watch https://gitlab.com/group/project/-/merge_requests/123", "timeout_ms": 1800000}
+{"command": "glcli inbox watch", "description": "my GitLab inbox", "timeout_ms": 1800000}
+{"command": "glcli mr watch https://gitlab.com/group/project/-/merge_requests/123", "description": "events on group/project!123", "timeout_ms": 1800000}
 ```
 
 When the monitor ends after 30 minutes, start the same command again: a

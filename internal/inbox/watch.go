@@ -78,6 +78,25 @@ func (t *Tracker) New(items []Item, now time.Time) []Item {
 	return out
 }
 
+// SkipUnread leaves out the items of the merge requests that could not be
+// read in this look (unread: their URLs) and that the tracker already
+// knows. Without its merge request, a to-do item is listed alone, even a
+// stale one (I acted since), and would read as a new reason. An item the
+// tracker does not know yet is kept: its merge request may never be read.
+func (t *Tracker) SkipUnread(items []Item, unread []string) []Item {
+	if len(unread) == 0 {
+		return items
+	}
+	var out []Item
+	for _, it := range items {
+		if _, known := t.Items[it.URL]; known && slices.Contains(unread, it.URL) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 // Line is an item cut down to a notification.
 type Line struct {
 	Kind     string    `json:"kind"`
