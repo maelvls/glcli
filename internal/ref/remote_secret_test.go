@@ -22,6 +22,7 @@ var unreadableRemotes = []struct{ url, shown string }{
 	{"oauth2:" + remoteSecret + "@gitlab.com:group/project.git", `"gitlab.com:group/project.git"`},
 	{"oauth2:" + remoteSecret + "@gitlab.com", `"gitlab.com"`},
 	{"git@" + remoteSecret + "@gitlab.com:group/project.git", `"gitlab.com:group/project.git"`},
+	{"git@" + remoteSecret + ":password@gitlab.com:group/project.git", `"gitlab.com:group/project.git"`},
 	// A password with a slash or an "@" in it, a token as the scheme.
 	{"https://oauth2:" + remoteSecret + "/x@gitlab.com:group/project.git", `"https://gitlab.com:group/project.git"`},
 	{"https://oauth2:p@" + remoteSecret + "@gitlab.com:group/project.git", `"https://gitlab.com:group/project.git"`},

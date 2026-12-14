@@ -228,11 +228,12 @@ func ParseRemote(s string) (host, project string, ok bool) {
 	if colon < 0 || colon < at {
 		return "", "", false
 	}
-	host = s[at+1 : colon]
-	// "a@glpat-…@host:group/project" would make the token part of the host.
-	if strings.Contains(host, "@") {
+	// A second "@" means credentials before the host ("a@glpat-…@host:…",
+	// "a@glpat-…:pw@host:…"): reading it would give the token as host.
+	if strings.Count(s, "@") > 1 {
 		return "", "", false
 	}
+	host = s[at+1 : colon]
 	project = strings.TrimSuffix(strings.Trim(s[colon+1:], "/"), ".git")
 	return host, project, host != "" && project != ""
 }
