@@ -28,6 +28,21 @@ var unreadableRemotes = []struct{ url, shown string }{
 	{remoteSecret + "://oauth2@gitlab.com", `"gitlab.com"`},
 }
 
+// A token in the query of a remote is not shown either.
+func TestRemoteErrorHidesQuery(t *testing.T) {
+	for _, tc := range []struct{ url, want string }{
+		{"https://gitlab.com?private_token=" + remoteSecret, `cannot read the remote URL "https://gitlab.com" (its query is left out)`},
+		{"https://oauth2:x@gitlab.com?private_token=" + remoteSecret, `cannot read the remote URL "https://gitlab.com" (what precedes the @ and its query are left out)`},
+	} {
+		if _, _, ok := ParseRemote(tc.url); ok {
+			t.Errorf("ParseRemote(%q): expected a failure", tc.url)
+		}
+		if got := remoteError(tc.url).Error(); got != tc.want {
+			t.Errorf("%q:\n got %s\nwant %s", tc.url, got, tc.want)
+		}
+	}
+}
+
 func TestRemoteErrorHidesCredentials(t *testing.T) {
 	for _, tc := range unreadableRemotes {
 		if h, p, ok := ParseRemote(tc.url); ok {
