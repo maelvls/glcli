@@ -165,16 +165,22 @@ func (n renewer) Renew(rejected config.Host, generation int) (config.Host, bool,
 	defer r.reloadMu.Unlock()
 	r.mu.Lock()
 	reread, failed, reloads := r.reread, r.rereadErr, r.reloads
+	// The username the command goes on with, when glab's config did not
+	// record one for the rejected token: a token of another user must not
+	// be taken then either.
+	me := r.me[rejected.Name]
 	r.mu.Unlock()
-	if h, ok, _ := otherToken(reread, rejected); ok {
-		return h, true, nil
-	}
 	if reloads != generation {
 		// The answer of the goroutine that read the config for this burst.
+		// What was read before the request left may hold a token that
+		// has expired since: it is only used by the requests of a burst.
+		if h, ok, _ := otherToken(reread, rejected, me); ok {
+			return h, true, nil
+		}
 		if failed != nil {
 			return rejected, false, failed
 		}
-		return otherToken(reread, rejected)
+		return otherToken(reread, rejected, me)
 	}
 	fresh, err := r.LoadConfig()
 	r.mu.Lock()
@@ -189,7 +195,7 @@ func (n renewer) Renew(rejected config.Host, generation int) (config.Host, bool,
 		return rejected, false, err
 	}
 	r.Tracef("%s: the token was rejected: glab's config was read again", rejected.Name)
-	return otherToken(fresh, rejected)
+	return otherToken(fresh, rejected, me)
 }
 
 // otherToken returns the host of cfg that rejected came from, when the file
@@ -205,7 +211,7 @@ func (n renewer) Renew(rejected config.Host, generation int) (config.Host, bool,
 // the first user in the name of the second. In both cases the error has
 // gitlab.ErrLoginChanged, and the command ends with its 401: run again, it
 // reads the new login as a whole.
-func otherToken(cfg *config.Config, rejected config.Host) (config.Host, bool, error) {
+func otherToken(cfg *config.Config, rejected config.Host, me string) (config.Host, bool, error) {
 	if cfg == nil {
 		return rejected, false, nil
 	}
@@ -216,7 +222,11 @@ func otherToken(cfg *config.Config, rejected config.Host) (config.Host, bool, er
 	if h.BaseURL() != rejected.BaseURL() {
 		return rejected, false, fmt.Errorf("%w: the API of %s is now at %s there", gitlab.ErrLoginChanged, rejected.Name, h.BaseURL())
 	}
-	if h.User != "" && rejected.User != "" && h.User != rejected.User {
+	user := rejected.User
+	if user == "" {
+		user = me
+	}
+	if h.User != "" && user != "" && h.User != user {
 		return rejected, false, fmt.Errorf("%w: %s is now logged in as %s there", gitlab.ErrLoginChanged, rejected.Name, h.User)
 	}
 	return h, true, nil

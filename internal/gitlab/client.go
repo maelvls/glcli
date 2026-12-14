@@ -218,10 +218,13 @@ func (c *Client) do(ctx context.Context, path string, q url.Values) (*http.Respo
 // it too: a command that waits for hours goes on after glab renewed the
 // token it started with.
 func (c *Client) request(ctx context.Context, method, u, path string, body []byte) (*http.Response, error) {
-	h, generation := c.host(), 0
+	// The generation is read before the host: a token renewed after the
+	// generation was read is then seen by Renew as newer than the request.
+	generation := 0
 	if c.Renewer != nil {
 		generation = c.Renewer.Generation()
 	}
+	h := c.host()
 	resp, err := c.send(ctx, h, method, u, path, body)
 	var apiErr *APIError
 	// A 401 from where the token was not sent says nothing about the token.

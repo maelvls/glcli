@@ -292,3 +292,46 @@ func TestRereadConfigDoesNotBringTheEnvToken(t *testing.T) {
 		t.Errorf("%d requests were rejected, want 1", rig.rejected)
 	}
 }
+
+// A copy of the config read before the request left is not used for it:
+// the token it holds may have expired since, and glab may have written a
+// newer one. The config is read again.
+func TestStaleRereadIsNotUsed(t *testing.T) {
+	rig := newReloadRig(t, 1, nil)
+	if _, err := rig.rt.Client(""); err != nil {
+		t.Fatal(err)
+	}
+	rejected := rig.rt.cfg.Hosts["gitlab.com"]
+	rig.rt.mu.Lock()
+	rig.rt.reread = &config.Config{Hosts: map[string]config.Host{
+		"gitlab.com": {Name: "gitlab.com", APIHost: "gitlab.com", Protocol: "https", Token: "stale", User: "me", OAuth: true},
+	}}
+	generation := rig.rt.reloads
+	rig.rt.mu.Unlock()
+	rig.mu.Lock()
+	rig.token = "new"
+	rig.mu.Unlock()
+	loads := rig.loads.Load()
+	h, ok, err := renewer{rig.rt}.Renew(rejected, generation)
+	if !ok || err != nil || h.Token != "new" {
+		t.Errorf("got token %q, %v, %v; want the token of the config read again", h.Token, ok, err)
+	}
+	if got := rig.loads.Load(); got != loads+1 {
+		t.Errorf("the config was read %d more times, want 1", got-loads)
+	}
+}
+
+// When glab's config named no user for the rejected token, the user the
+// command found through the API is the one a new token must belong to.
+func TestOtherTokenComparesWithTheCachedUser(t *testing.T) {
+	rejected := config.Host{Name: "gitlab.com", APIHost: "gitlab.com", Protocol: "https", Token: "old"}
+	cfg := &config.Config{Hosts: map[string]config.Host{
+		"gitlab.com": {Name: "gitlab.com", APIHost: "gitlab.com", Protocol: "https", Token: "new", User: "bob"},
+	}}
+	if _, ok, err := otherToken(cfg, rejected, "alice"); ok || !errors.Is(err, gitlab.ErrLoginChanged) {
+		t.Errorf("a token of bob was taken for alice: %v, %v", ok, err)
+	}
+	if h, ok, err := otherToken(cfg, rejected, "bob"); !ok || err != nil || h.Token != "new" {
+		t.Errorf("the token of the same user was refused: %v, %v", ok, err)
+	}
+}
