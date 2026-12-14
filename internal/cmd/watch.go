@@ -65,7 +65,10 @@ func endWatch(rt *cli.Runtime, err error) error {
 		return err
 	}
 	l := errorLine{Kind: "error", Error: err.Error()}
-	if authFailed(err) {
+	switch {
+	case gitlab.IsStatus(err, 401):
+		l.Hint = rejectedTokenHint(err)
+	case authFailed(err):
 		l.Hint = "the token was rejected or lacks access: run `glab auth login --hostname <host>`, or `glcli auth status`"
 	}
 	_ = rt.Line(l)

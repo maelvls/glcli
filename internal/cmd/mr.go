@@ -52,10 +52,10 @@ const includeAuthorUsage = "Usernames whose comments count although they look li
 func newPeople(me string, ignore, include []string) mr.People {
 	p := mr.People{Me: me, Ignore: map[string]bool{}, Include: map[string]bool{}}
 	for _, u := range ignore {
-		p.Ignore[strings.TrimPrefix(u, "@")] = true
+		p.Ignore[strings.ToLower(strings.TrimPrefix(u, "@"))] = true
 	}
 	for _, u := range include {
-		p.Include[strings.TrimPrefix(u, "@")] = true
+		p.Include[strings.ToLower(strings.TrimPrefix(u, "@"))] = true
 	}
 	return p
 }

@@ -203,7 +203,8 @@ type People struct {
 	Me     string
 	Ignore map[string]bool
 	// Include are usernames that count although they look like bots, such
-	// as a reviewer that runs under a service account.
+	// as a reviewer that runs under a service account. The keys of Ignore
+	// and Include are lowercase.
 	Include map[string]bool
 }
 
@@ -211,10 +212,13 @@ type People struct {
 // not a bot unless included. An author both included and ignored is
 // ignored.
 func (p People) Human(u gitlab.User) bool {
-	if u.Username == p.Me || p.Ignore[u.Username] {
+	// GitLab usernames ignore case: the keys of Ignore and Include are
+	// lowercase (see newPeople).
+	name := strings.ToLower(u.Username)
+	if u.Username == p.Me || p.Ignore[name] {
 		return false
 	}
-	return p.Include[u.Username] || !gitlab.IsBot(u.Username)
+	return p.Include[name] || !gitlab.IsBot(u.Username)
 }
 
 // ApprovedBy lists who approved.
