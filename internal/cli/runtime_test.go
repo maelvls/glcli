@@ -99,3 +99,43 @@ func TestPollTimeout(t *testing.T) {
 		t.Fatalf("timedOut=%v err=%v", timedOut, err)
 	}
 }
+
+func TestWatchGoesOnAfterErrorsUntilAFatalOne(t *testing.T) {
+	var stderr bytes.Buffer
+	rt := New(&bytes.Buffer{}, &stderr)
+	fatal := errors.New("fatal")
+	n := 0
+	err := rt.Watch(context.Background(), time.Millisecond, func() error {
+		n++
+		switch n {
+		case 1, 2:
+			return errors.New("network down")
+		case 3:
+			return nil
+		case 4:
+			return errors.New("network down")
+		}
+		return fatal
+	}, func(err error) bool { return err == fatal })
+	if err != fatal || n != 5 {
+		t.Fatalf("got %v after %d steps", err, n)
+	}
+	if got := strings.Count(stderr.String(), "network down"); got != 2 {
+		t.Errorf("the same error is noted once per streak, got %d notes:\n%s", got, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "answers again") {
+		t.Errorf("recovery not noted:\n%s", stderr.String())
+	}
+}
+
+func TestLineIsOneLine(t *testing.T) {
+	var out bytes.Buffer
+	rt := New(&out, &bytes.Buffer{})
+	_ = rt.Line(struct {
+		A string `json:"a"`
+		B string `json:"b,omitempty"`
+	}{A: "x"})
+	if out.String() != `{"a":"x"}`+"\n" {
+		t.Errorf("got %q", out.String())
+	}
+}
