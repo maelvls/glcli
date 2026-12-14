@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,11 @@ type Summary struct {
 	// Parent is the ID of the pipeline that triggered this one.
 	Parent int `json:"parent,omitempty"`
 	Depth  int `json:"depth,omitempty"`
+	// Unreadable is true when GitLab refused to show the pipeline, or
+	// part of it, to this token: its failed jobs, its downstream
+	// pipelines or both are missing from the report, and a warning says
+	// which. Its status is still known.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // FailedJob is a job that failed, in any pipeline of the tree.
@@ -45,6 +51,8 @@ type FailedJob struct {
 	AllowFailure  bool   `json:"allow_failure,omitempty"`
 	// Log is the end of the job's log, without colours and section markers.
 	Log string `json:"log,omitempty"`
+	// api names the project in API requests (see node).
+	api string
 }
 
 // Report is a pipeline and its downstream pipelines.
@@ -67,6 +75,11 @@ type Report struct {
 	Warnings []string `json:"-"`
 }
 
+// Partial reports whether a pipeline of the report is Unreadable.
+func (r *Report) Partial() bool {
+	return r.Pipeline.Unreadable || slices.ContainsFunc(r.Downstream, func(s Summary) bool { return s.Unreadable })
+}
+
 // Options tune the report.
 type Options struct {
 	LogLines       int
@@ -77,16 +90,78 @@ type Options struct {
 	// StatusOnly reads no jobs, only the status of each pipeline: what
 	// "pipeline wait" needs at each poll.
 	StatusOnly bool
+	// Memory is shared by the calls made for one "pipeline wait"; nil
+	// for a single report.
+	Memory *Memory
+	// Fork says that the pipeline reported on runs in the fork a merge
+	// request comes from (see Found.Fork), which the token may not read
+	// in full: the report then does without its jobs or its trigger
+	// jobs, as it does for a downstream pipeline.
+	Fork bool
+}
+
+// Memory is what the calls of Collect made for one wait remember: the
+// requests GitLab answered. When it refuses one of them later (Denied),
+// that is an error, not a pipeline the report can do without: the
+// session of the token expired, a membership or a visibility changed, a
+// proxy answered in GitLab's place. A report made of what is left would
+// know less than the polls before it, and could end the wait on a tree
+// that still runs.
+type Memory struct {
+	// read has the API paths GitLab answered, with the pipeline each
+	// belongs to.
+	read map[string]Summary
+}
+
+// NewMemory returns the memory of one wait.
+func NewMemory() *Memory {
+	return &Memory{read: map[string]Summary{}}
+}
+
+// answered notes that GitLab answered for path, which is of the pipeline p.
+func (m *Memory) answered(path string, p Summary) {
+	if m != nil {
+		m.read[path] = p
+	}
+}
+
+// lost returns the error to stop on when err is GitLab refusing path
+// after having answered for it earlier in the wait, and nil otherwise.
+// The error is not Denied: nothing can be done without that pipeline.
+func (m *Memory) lost(path string, err error) error {
+	if m == nil || !Denied(err) {
+		return nil
+	}
+	p, ok := m.read[path]
+	if !ok {
+		return nil
+	}
+	name := fmt.Sprintf("pipeline %d (in %s)", p.ID, p.Project)
+	if p.Parent != 0 {
+		name = "the downstream " + name
+	}
+	return fmt.Errorf("%s could be read earlier in this wait and no longer can be: %v", name, err)
 }
 
 // Collect reports on pipeline id of project (a path or numeric ID).
 func Collect(ctx context.Context, c *gitlab.Client, project string, id int, o Options) (*Report, error) {
 	var p gitlab.Pipeline
-	if err := c.Get(ctx, gitlab.Project(project)+"/pipelines/"+strconv.Itoa(id), nil, &p); err != nil {
+	path := gitlab.Project(project) + "/pipelines/" + strconv.Itoa(id)
+	if err := c.Get(ctx, path, nil, &p); err != nil {
+		if lost := o.Memory.lost(path, err); lost != nil {
+			return nil, lost
+		}
 		return nil, err
 	}
 	r := &Report{Pipeline: summary(p.PipelineRef, project)}
-	if err := walk(ctx, c, r, project, p.ID, 0, o); err != nil {
+	o.Memory.answered(path, r.Pipeline)
+	root := node{Summary: r.Pipeline, at: -1, api: project, shown: project}
+	if _, err := strconv.Atoi(project); err == nil {
+		// Named by its ID, as the fork of a merge request is: the failed
+		// jobs name it as the pipeline does, by its path.
+		root.shown = r.Pipeline.Project
+	}
+	if err := walk(ctx, c, r, root, o); err != nil {
 		return nil, err
 	}
 	r.Running = r.Running || !mr.Finished(p.Status)
@@ -115,21 +190,90 @@ func projectFromURL(u string) string {
 	return p
 }
 
-func walk(ctx context.Context, c *gitlab.Client, r *Report, project string, id, depth int, o Options) error {
-	base := gitlab.Project(project) + "/pipelines/" + strconv.Itoa(id)
+// node is a pipeline of the tree a report is about.
+type node struct {
+	Summary
+	// at is its place in Report.Downstream, -1 for the pipeline the
+	// report is about.
+	at int
+	// api names its project in API requests. For a downstream pipeline,
+	// and for a pipeline in the fork of a merge request, that is the
+	// numeric ID GitLab gives (project_id), not the path found in web_url,
+	// which is for display: on an instance served under a relative URL
+	// (https://host/gitlab/group/project/-/pipelines/1), there is more in
+	// it than the path of the project.
+	api string
+	// shown names its project in the failed jobs.
+	shown string
+}
+
+// walk adds to r the failed jobs of the pipeline n and the pipelines
+// downstream of it.
+//
+// A downstream pipeline may be in a project the token cannot read: GitLab
+// then refuses its jobs and its trigger jobs (Denied). That does not fail
+// the report: the pipeline is listed with the status the trigger job that
+// started it gives, which is read again at each call, with the trigger
+// jobs of its parent; it is not followed further, it is marked Unreadable
+// and a warning says what is missing. The same goes for the pipeline the
+// report is about when it runs in the fork of a merge request
+// (Options.Fork). Otherwise a refusal for that pipeline (depth 0) is an
+// error, as is any other error for any pipeline, and a refusal of what
+// GitLab showed earlier in the same wait (see Memory).
+func walk(ctx context.Context, c *gitlab.Client, r *Report, n node, o Options) error {
+	id, depth := n.ID, n.Depth
+	base := gitlab.Project(n.api) + "/pipelines/" + strconv.Itoa(id)
+	var (
+		missing []string
+		denied  error
+	)
+	// answer takes GitLab's answer for path, which is of this pipeline,
+	// and returns the error to stop on. A refusal that the report can do
+	// without is noted instead, with what the report then lacks.
+	answer := func(path string, err error, lacks string) error {
+		if err == nil {
+			o.Memory.answered(path, n.Summary)
+			return nil
+		}
+		if lost := o.Memory.lost(path, err); lost != nil {
+			return lost
+		}
+		if !Denied(err) || (depth == 0 && !o.Fork) {
+			return err
+		}
+		missing = append(missing, lacks)
+		if denied == nil {
+			denied = err
+		}
+		return nil
+	}
 	if !o.StatusOnly {
-		if err := failedJobs(ctx, c, r, project, id, o); err != nil {
+		if err := answer(base+"/jobs", failedJobs(ctx, c, r, n, base+"/jobs", o), missingJobs); err != nil {
 			return err
 		}
 	}
-	if !o.Downstream || depth >= o.MaxDepth {
-		return nil
+	var bridges []gitlab.Bridge
+	if o.Downstream && depth < o.MaxDepth {
+		var (
+			truncated bool
+			err       error
+		)
+		bridges, truncated, err = gitlab.GetAll[gitlab.Bridge](ctx, c, base+"/bridges", nil, 5)
+		if err = answer(base+"/bridges", err, missingDownstream); err != nil {
+			return err
+		}
+		r.Truncated = r.Truncated || truncated
 	}
-	bridges, truncated, err := gitlab.GetAll[gitlab.Bridge](ctx, c, base+"/bridges", nil, 5)
-	if err != nil {
-		return err
+	switch {
+	case denied == nil:
+	case n.at < 0:
+		r.Pipeline.Unreadable = true
+		r.Warnings = append(r.Warnings, fmt.Sprintf("pipeline %d of this merge request runs in another project, %s (the fork the merge request comes from), where this token cannot read all of it: %v. %s",
+			n.ID, n.Project, denied, lacking(n.Summary, missing)))
+	default:
+		r.Downstream[n.at].Unreadable = true
+		r.Warnings = append(r.Warnings, unreadable(n.Summary, missing, denied))
 	}
-	r.Truncated = r.Truncated || truncated
 	for _, b := range bridges {
 		if b.DownstreamPipeline == nil {
 			if !mr.Finished(b.Status) && b.Status != "created" {
@@ -138,29 +282,56 @@ func walk(ctx context.Context, c *gitlab.Client, r *Report, project string, id, 
 			continue
 		}
 		dp := b.DownstreamPipeline
-		dproject := projectFromURL(dp.WebURL)
-		if dproject == "" {
-			dproject = strconv.Itoa(dp.ProjectID)
-		}
-		s := summary(*dp, dproject)
+		// Shown by the path in its web_url, or else by its ID.
+		s := summary(*dp, strconv.Itoa(dp.ProjectID))
 		s.Bridge, s.Parent, s.Depth = b.Name, id, depth+1
 		r.Downstream = append(r.Downstream, s)
 		if !mr.Finished(dp.Status) {
 			r.Running = true
 		}
-		if err := walk(ctx, c, r, dproject, dp.ID, depth+1, o); err != nil {
+		down := node{Summary: s, at: len(r.Downstream) - 1, api: s.Project, shown: s.Project}
+		if dp.ProjectID != 0 {
+			down.api = strconv.Itoa(dp.ProjectID)
+		}
+		if err := walk(ctx, c, r, down, o); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// failedJobs adds the failed jobs of one pipeline to r. GitLab is asked
+// What a pipeline that cannot be read lacks in the report.
+const (
+	missingJobs       = "its failed jobs"
+	missingDownstream = `its own downstream pipelines, which "pipeline wait" does not wait for (they may still be running, or have failed)`
+)
+
+// lacking is the end of the warning for the pipeline p, of which GitLab
+// refused to show what missing lists.
+func lacking(p Summary, missing []string) string {
+	w := "Missing from this result: " + strings.Join(missing, "; ") + "."
+	if p.Status == "failed" && slices.Contains(missing, missingJobs) {
+		w += ` It failed, and "failed_jobs" does not say why`
+		if p.URL != "" {
+			return w + ": see " + p.URL
+		}
+		w += "."
+	}
+	return w
+}
+
+// unreadable is the warning for the downstream pipeline p, of which
+// GitLab refused (err) to show what missing lists.
+func unreadable(p Summary, missing []string, err error) string {
+	return fmt.Sprintf("the downstream pipeline %d (in %s, started by the trigger job %q of pipeline %d) could not be read: %v. Its status (%s) is the one its trigger job reports. %s",
+		p.ID, p.Project, p.Bridge, p.Parent, err, p.Status, lacking(p, missing))
+}
+
+// failedJobs adds the failed jobs of one pipeline, listed at path, to r. GitLab is asked
 // for these only (scope[]=failed): a pipeline can have a thousand jobs. A
 // job that failed and was retried is not among them: without
 // include_retried, GitLab lists the latest run of each job.
-func failedJobs(ctx context.Context, c *gitlab.Client, r *Report, project string, id int, o Options) error {
-	path := gitlab.Project(project) + "/pipelines/" + strconv.Itoa(id) + "/jobs"
+func failedJobs(ctx context.Context, c *gitlab.Client, r *Report, n node, path string, o Options) error {
 	jobs, truncated, err := gitlab.GetAll[gitlab.Job](ctx, c, path, url.Values{"scope[]": {"failed"}}, 10)
 	if err != nil {
 		return err
@@ -176,7 +347,8 @@ func failedJobs(ctx context.Context, c *gitlab.Client, r *Report, project string
 		}
 		r.FailedJobs = append(r.FailedJobs, FailedJob{
 			ID: j.ID, Name: j.Name, Stage: j.Stage, Status: j.Status, URL: j.WebURL,
-			Pipeline: id, Project: project, FailureReason: j.FailureReason, AllowFailure: j.AllowFailure,
+			Pipeline: n.ID, Project: n.shown, FailureReason: j.FailureReason, AllowFailure: j.AllowFailure,
+			api: n.api,
 		})
 	}
 	return nil
@@ -254,7 +426,7 @@ func addLogs(ctx context.Context, c *gitlab.Client, jobs []FailedJob, lines int)
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			// Lines are rarely longer than 300 bytes; read a generous tail.
-			raw, err := c.GetText(ctx, gitlab.Project(jobs[i].Project)+"/jobs/"+strconv.Itoa(jobs[i].ID)+"/trace", int64(lines)*400+32*1024)
+			raw, err := c.GetText(ctx, gitlab.Project(jobs[i].api)+"/jobs/"+strconv.Itoa(jobs[i].ID)+"/trace", int64(lines)*400+32*1024)
 			if err != nil {
 				errs[i] = err
 				return
@@ -269,6 +441,30 @@ func addLogs(ctx context.Context, c *gitlab.Client, jobs []FailedJob, lines int)
 		}
 	}
 	return warnings
+}
+
+// Denied reports whether err is GitLab refusing to show something to this
+// token: HTTP 403, or 404, which is what it answers for a project (and all
+// that is in it) the token cannot see at all.
+func Denied(err error) bool {
+	return gitlab.IsStatus(err, 403) || gitlab.IsStatus(err, 404)
+}
+
+// FromMR is the report of a pipeline of a merge request that could not be
+// read at all (err) because it runs in a fork the token cannot read: what the
+// merge request says of it (fork, see Found.Fork), and a warning for what
+// is missing. The merge request is read again at each poll of "pipeline
+// wait", so this status is as fresh as one read from the pipeline. It is
+// all that such a wait goes by: the pipelines downstream of this one
+// cannot be seen, and are not waited for.
+func FromMR(fork Summary, err error) *Report {
+	fork.Unreadable = true
+	return &Report{
+		Pipeline: fork,
+		Running:  !mr.Finished(fork.Status),
+		Warnings: []string{fmt.Sprintf("pipeline %d of this merge request runs in another project, %s (the fork the merge request comes from), which this token cannot read: %v. Its status (%s) is the one the merge request reports. %s",
+			fork.ID, fork.Project, err, fork.Status, lacking(fork, []string{missingJobs, missingDownstream}))},
+	}
 }
 
 // Found is what ForMR found for a commit of a merge request.
@@ -290,6 +486,22 @@ type Found struct {
 	// may or may not have run on SHA: their merge commit cannot be read
 	// (HTTP 404).
 	Unchecked int
+	// Fork is the pipeline ID as the merge request reports it, when it
+	// belongs to another project than the merge request: a merge request
+	// from a fork has its pipelines in the fork (its source project),
+	// except those a member of the parent project ran there. Nil when the
+	// pipeline is in the project of the merge request.
+	Fork *Summary
+	// ForkProject names the project of Fork in API requests, by its
+	// numeric ID: the pipeline is to be read from there. Fork.Project,
+	// the path in the pipeline's web_url, is for display.
+	ForkProject string
+	// ForkHead is true when the head pipeline of the merge request
+	// belongs to another project than the merge request, its fork. GitLab
+	// leaves the pipelines of a fork the token cannot read out of the
+	// list it gives: with ID 0, a pipeline may then have run on SHA all
+	// the same.
+	ForkHead bool
 }
 
 // ForMR finds the pipeline of a merge request for the commit sha (full or
@@ -299,6 +511,9 @@ type Found struct {
 // temporary merge commit of the commit (see mr.PipelineOnCommit): that is
 // looked into for the head pipeline, and for the others only when sha is
 // given, since it costs a request for each of them.
+//
+// The pipeline is not always in the project of the merge request: see
+// Found.Fork.
 func ForMR(ctx context.Context, c *gitlab.Client, r ref.MR, sha string) (Found, error) {
 	var m gitlab.MergeRequest
 	if err := c.Get(ctx, mr.Base(r), nil, &m); err != nil {
@@ -310,15 +525,28 @@ func ForMR(ctx context.Context, c *gitlab.Client, r ref.MR, sha string) (Found, 
 		sha = m.SHA
 	}
 	found := Found{SHA: sha, Head: m.SHA}
+	// take makes p the pipeline found. GitLab gives the project of each
+	// pipeline (project_id), in head_pipeline as in the list.
+	elsewhere := func(p gitlab.PipelineRef) bool {
+		return p.ProjectID != 0 && p.ProjectID != m.ProjectID
+	}
+	take := func(p gitlab.PipelineRef) {
+		found.ID, found.Fork, found.ForkProject = p.ID, nil, ""
+		if elsewhere(p) {
+			s := summary(p, strconv.Itoa(p.ProjectID))
+			found.Fork, found.ForkProject = &s, strconv.Itoa(p.ProjectID)
+		}
+	}
 	unconfirmed, unchecked := 0, 0
 	hp := m.HeadPipeline
 	if hp != nil {
+		found.ForkHead = elsewhere(*hp)
 		on, err := mr.PipelineOnCommit(ctx, c, m, *hp, sha)
 		if err != nil {
 			return found, err
 		}
 		if on == mr.OnCommitYes {
-			found.ID = hp.ID
+			take(*hp)
 			return found, nil
 		}
 		if on == mr.OnCommitUnknown {
@@ -343,7 +571,7 @@ func ForMR(ctx context.Context, c *gitlab.Client, r ref.MR, sha string) (Found, 
 			// listed are those of older commits, not worth a request
 			// each.
 			if strings.HasPrefix(p.SHA, sha) {
-				found.ID = p.ID
+				take(p)
 			}
 			continue
 		}
@@ -353,7 +581,7 @@ func ForMR(ctx context.Context, c *gitlab.Client, r ref.MR, sha string) (Found, 
 		}
 		switch on {
 		case mr.OnCommitYes:
-			found.ID = p.ID
+			take(p)
 		case mr.OnCommitUnknown:
 			unchecked++
 		}
