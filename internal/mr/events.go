@@ -17,7 +17,7 @@ import (
 // Event is one thing that happened to a merge request since a cursor.
 type Event struct {
 	// Kind is one of push, comment, resolved, unresolved, approved,
-	// unapproved, state, pipeline.
+	// unapproved, state, pipeline, merge_checks.
 	Kind string     `json:"kind"`
 	At   *time.Time `json:"at,omitempty"`
 	// By is who did it, when known.
@@ -38,6 +38,9 @@ type Event struct {
 	BaseMoved  bool         `json:"base_moved,omitempty"`
 	Commits    []CommitView `json:"commits,omitempty"`
 	CompareURL string       `json:"compare_url,omitempty"`
+	// commitCount is how many commits the push brought: Commits keeps
+	// only the newest 20.
+	commitCount int
 
 	// comment
 	Comment *CommentView `json:"comment,omitempty"`
@@ -49,6 +52,11 @@ type Event struct {
 	// pipeline
 	Pipeline       *PipelineView `json:"pipeline,omitempty"`
 	PreviousStatus string        `json:"previous_status,omitempty"`
+	// merge_checks: the failing merge checks now (pruned from the output
+	// when none), those that started failing and those that passed since.
+	Failing *[]string `json:"failing,omitempty"`
+	Added   []string  `json:"added,omitempty"`
+	Cleared []string  `json:"cleared,omitempty"`
 }
 
 // CommitView is a commit of a push.
@@ -100,11 +108,16 @@ func (e Event) Trigger() string {
 }
 
 // Triggers are the valid --on values.
-var Triggers = []string{"push", "rebase", "comment", "thread", "approval", "state", "pipeline"}
+var Triggers = []string{"push", "rebase", "comment", "thread", "approval", "state", "pipeline", "merge_checks"}
 
-// DefaultTriggers is --on's default: what someone else did that calls for
-// a look. Rebase-only pushes and pipelines are left out.
+// DefaultTriggers is the --on default of mr wait: what someone else did
+// that calls for a look. Rebase-only pushes, pipelines and merge checks
+// are left out: each would end a wait that is about people.
 var DefaultTriggers = []string{"push", "comment", "thread", "approval", "state"}
+
+// WatchDefaultTriggers is the --on default of mr watch: a line is cheap,
+// so merge checks are in (the target branch moved: NEED_REBASE).
+var WatchDefaultTriggers = []string{"push", "comment", "thread", "approval", "state", "merge_checks"}
 
 // Differ computes the events between a cursor and a snapshot. It caches
 // what it asks the compare API (the hash of a diff, whether two commits
@@ -120,7 +133,7 @@ type Differ struct {
 	hashes map[string]patchHash
 	trees  map[string]*bool
 	// commits are the answers of newCommits, by "from..to".
-	commits map[string][]CommitView
+	commits map[string]commitsAnswer
 	// awaited counts, per diff version, the polls that waited for
 	// GitLab to compute its patch ID: see AwaitsPatchID.
 	awaited map[int]int
@@ -175,9 +188,9 @@ func (d *Differ) Events(ctx context.Context, prev Cursor, s *Snapshot) ([]Event,
 			if e.BaseMoved && len(s.Versions) > 0 {
 				from = s.Versions[0].BaseCommitSHA
 			}
-			commits, err := d.newCommits(ctx, s, from)
+			commits, n, err := d.newCommits(ctx, s, from)
 			if err == nil {
-				e.Commits = commits
+				e.Commits, e.commitCount = commits, n
 			}
 		}
 		for _, dsc := range s.Discussions {
@@ -293,6 +306,21 @@ func (d *Differ) Events(ctx context.Context, prev Cursor, s *Snapshot) ([]Event,
 		}
 	}
 
+	// Merge checks starting or stopping to fail (the target branch moved,
+	// a pipeline finished, a thread was resolved...). GitLab does not say
+	// when: "at" is when this snapshot was taken.
+	if now, ok := s.Blocked(); ok && prev.Checked {
+		added, cleared := diff(prev.Blocked, now), diff(now, prev.Blocked)
+		if len(added) > 0 || len(cleared) > 0 {
+			e := Event{Kind: "merge_checks", Failing: &now, Added: added, Cleared: cleared}
+			if !s.FetchedAt.IsZero() {
+				t := s.FetchedAt.UTC().Round(time.Second)
+				e.At = &t
+			}
+			events = append(events, e)
+		}
+	}
+
 	sort.SliceStable(events, func(i, j int) bool {
 		a, b := events[i].At, events[j].At
 		if a == nil || b == nil {
@@ -341,13 +369,14 @@ func position(p *gitlab.Position) (string, int) {
 	return file, 0
 }
 
-// newCommits lists the commits between from and the head, the last 20 at
-// most. The answer is kept: commits do not change. A failure is not, so
-// that the next poll asks again, except a 404: a commit is gone.
-func (d *Differ) newCommits(ctx context.Context, s *Snapshot, from string) ([]CommitView, error) {
+// newCommits returns the newest 20 commits from "from" to the head, and
+// how many there are. The answer is kept: commits do not change. A
+// failure is not, so that the next poll asks again, except a 404: a
+// commit is gone.
+func (d *Differ) newCommits(ctx context.Context, s *Snapshot, from string) ([]CommitView, int, error) {
 	key := from + ".." + s.MR.SHA
-	if out, ok := d.commits[key]; ok {
-		return out, nil
+	if c, ok := d.commits[key]; ok {
+		return c.list, c.n, nil
 	}
 	var cmp struct {
 		Commits []gitlab.Commit `json:"commits"`
@@ -355,20 +384,21 @@ func (d *Differ) newCommits(ctx context.Context, s *Snapshot, from string) ([]Co
 	q := url.Values{"from": {from}, "to": {s.MR.SHA}, "straight": {"false"}}
 	err := d.Client.Get(ctx, "projects/"+strconv.Itoa(s.MR.ProjectID)+"/repository/compare", q, &cmp)
 	if err != nil && !gitlab.IsStatus(err, 404) {
-		return nil, err
+		return nil, 0, err
 	}
 	var out []CommitView
 	for _, c := range cmp.Commits {
 		out = append(out, CommitView{SHA: c.ShortID, Title: c.Title, Author: c.AuthorName})
 	}
-	if len(out) > 20 {
-		out = out[len(out)-20:]
+	n := len(out)
+	if n > 20 {
+		out = out[n-20:]
 	}
 	if d.commits == nil {
-		d.commits = map[string][]CommitView{}
+		d.commits = map[string]commitsAnswer{}
 	}
-	d.commits[key] = out
-	return out, nil
+	d.commits[key] = commitsAnswer{list: out, n: n}
+	return out, n, nil
 }
 
 // sameChanges reports whether the changes of the merge request are the
@@ -470,6 +500,13 @@ func (d *Differ) AwaitsPatchID(ctx context.Context, prev Cursor, s *Snapshot) bo
 	}
 	d.awaited[v.ID]++
 	return true
+}
+
+// commitsAnswer is an answer of newCommits: the newest 20 commits of a
+// push, and how many it brought.
+type commitsAnswer struct {
+	list []CommitView
+	n    int
 }
 
 // diffAnswer is what the compare API says of the direct diff between two

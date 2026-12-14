@@ -10,7 +10,6 @@ import (
 
 	"github.com/maelvls/glcli/internal/cli"
 	"github.com/maelvls/glcli/internal/inbox"
-	"github.com/maelvls/glcli/internal/mr"
 )
 
 type inboxFlags struct {
@@ -19,6 +18,7 @@ type inboxFlags struct {
 	roles   []string
 	maxBody int
 	ignore  []string
+	include []string
 }
 
 var validRoles = []string{"review", "authored", "todo"}
@@ -35,6 +35,7 @@ func addInboxFlags(cmd *cobra.Command, f *inboxFlags) {
 	cmd.Flags().StringSliceVar(&f.roles, "role", validRoles, "Sources: review (MRs I review), authored (MRs I opened), todo (my to-do items)")
 	cmd.Flags().IntVar(&f.maxBody, "max-body-chars", 500, "Cut to-do bodies after this many characters (0: no limit)")
 	cmd.Flags().StringSliceVar(&f.ignore, "ignore-author", nil, "Usernames whose comments do not count (bots are already left out); repeatable")
+	cmd.Flags().StringSliceVar(&f.include, "include-author", nil, includeAuthorUsage)
 }
 
 type inboxResult struct {
@@ -43,6 +44,8 @@ type inboxResult struct {
 	Items     []inbox.Item `json:"items"`
 	CheckedAt time.Time    `json:"checked_at"`
 	TimedOut  bool         `json:"timed_out,omitempty"`
+	// unread are the merge requests that could not be read.
+	unread []string
 }
 
 func collectInbox(ctx context.Context, rt *cli.Runtime, f inboxFlags) (*inboxResult, []inbox.Item, error) {
@@ -63,10 +66,7 @@ func collectInbox(ctx context.Context, rt *cli.Runtime, f inboxFlags) (*inboxRes
 	if err != nil {
 		return nil, nil, err
 	}
-	people := mr.People{Me: me, Ignore: map[string]bool{}}
-	for _, u := range f.ignore {
-		people.Ignore[strings.TrimPrefix(u, "@")] = true
-	}
+	people := newPeople(me, f.ignore, f.include)
 	checkedAt := rt.Now().Round(0).Truncate(time.Second)
 	res, err := inbox.Collect(ctx, c, inbox.Options{
 		Host:   host,
@@ -84,7 +84,7 @@ func collectInbox(ctx context.Context, rt *cli.Runtime, f inboxFlags) (*inboxRes
 	for _, w := range res.Warnings {
 		rt.Warnf("%s", w)
 	}
-	return &inboxResult{Me: me, Host: host, CheckedAt: checkedAt}, res.Items, nil
+	return &inboxResult{Me: me, Host: host, CheckedAt: checkedAt, unread: res.Unread}, res.Items, nil
 }
 
 func filterItems(items []inbox.Item, since time.Time, all bool) []inbox.Item {
@@ -118,7 +118,10 @@ or the default one), newest first:
             ones every push counts), new_replies (in a thread I took part
             in, or mentioning me, after my last comment)
   authored  my open merge requests: new_comments (after my last comment
-            or push), pipeline_failed, ready_to_merge
+            or push), pipeline_failed, needs_rebase (the merge check
+            NEED_REBASE fails: the target branch moved and the project
+            merges fast-forward only or with a rebase), conflict,
+            ready_to_merge
   todo      my pending to-do items (mentions, directly addressed, approval
             required, failed builds...); those about a merge request above
             are merged into it as todo:<action> reasons
@@ -159,7 +162,7 @@ todo_ids, body}], checked_at}.`,
 	}
 	addInboxFlags(cmd, &f)
 	cmd.Flags().BoolVar(&f.all, "all", false, "Also list the merge requests that wait on nobody but their author or other reviewers")
-	cmd.AddCommand(newInboxWait(rt))
+	cmd.AddCommand(newInboxWait(rt), newInboxWatch(rt))
 	return cmd
 }
 

@@ -2,6 +2,7 @@
 package gitlab
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -48,10 +49,21 @@ func keepTokenOnHost(req *http.Request, via []*http.Request) error {
 
 // APIError is a non-2xx answer from GitLab.
 type APIError struct {
+	// Host is the name of the host as glab knows it (config.Host.Name),
+	// for hints that tell which host to log in to.
+	Host    string
 	Method  string
 	Path    string
 	Status  int
 	Message string
+
+	// TokenSource is where the token that was sent came from
+	// (config.Host.TokenSource): glab's config, or "$GLCLI_TOKEN" or
+	// "$GITLAB_TOKEN".
+	TokenSource string
+	// RedirectedTo is the host that answered, when a redirect left the
+	// host of the request: it was not sent the token (see keepTokenOnHost).
+	RedirectedTo string
 }
 
 func (e *APIError) Error() string {
@@ -115,13 +127,25 @@ func (c *Client) do(ctx context.Context, path string, q url.Values) (*http.Respo
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	return c.send(ctx, http.MethodGet, u, path, nil)
+}
+
+// send makes the request; path names it in errors and traces.
+func (c *Client) send(ctx context.Context, method, u, path string, body []byte) (*http.Response, error) {
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, r)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("PRIVATE-TOKEN", c.Host.Token)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "glcli")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	start := time.Now()
 	resp, err := c.HTTP.Do(req)
 	if c.Trace != nil {
@@ -129,17 +153,62 @@ func (c *Client) do(ctx context.Context, path string, q url.Values) (*http.Respo
 		if resp != nil {
 			status = "HTTP " + strconv.Itoa(resp.StatusCode)
 		}
-		c.Trace("GET %s %s: %s, %s", c.Host.Name, path, time.Since(start).Round(time.Millisecond), status)
+		c.Trace("%s %s %s: %s, %s", method, c.Host.Name, path, time.Since(start).Round(time.Millisecond), status)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
 		defer resp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, &APIError{Method: http.MethodGet, Path: path, Status: resp.StatusCode, Message: errorMessage(body)}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		apiErr := &APIError{Host: c.Host.Name, TokenSource: c.Host.TokenSource, Method: method, Path: path, Status: resp.StatusCode, Message: errorMessage(b)}
+		if final := resp.Request.URL.Host; final != req.URL.Host {
+			apiErr.RedirectedTo = final
+		}
+		return nil, apiErr
 	}
 	return resp, nil
+}
+
+// GraphQLError is an answer of the GraphQL API with errors: a field this
+// GitLab does not know, a query it refuses.
+type GraphQLError struct{ Messages []string }
+
+func (e *GraphQLError) Error() string {
+	return "GitLab GraphQL: " + strings.Join(e.Messages, "; ")
+}
+
+// GraphQL runs a read-only query and decodes its "data" into out.
+func (c *Client) GraphQL(ctx context.Context, query string, vars map[string]any, out any) error {
+	body, err := json.Marshal(map[string]any{"query": query, "variables": vars})
+	if err != nil {
+		return err
+	}
+	resp, err := c.send(ctx, http.MethodPost, c.base()+"/api/graphql", "graphql", body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var ans struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&ans); err != nil {
+		return fmt.Errorf("GitLab GraphQL: decoding the answer: %w", err)
+	}
+	if len(ans.Errors) > 0 {
+		e := &GraphQLError{}
+		for _, m := range ans.Errors {
+			e.Messages = append(e.Messages, m.Message)
+		}
+		return e
+	}
+	if len(ans.Data) == 0 || string(ans.Data) == "null" {
+		return &GraphQLError{Messages: []string{"no data"}}
+	}
+	return json.Unmarshal(ans.Data, out)
 }
 
 func errorMessage(body []byte) string {

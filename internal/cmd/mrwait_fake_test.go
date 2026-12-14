@@ -147,6 +147,9 @@ func (f *mrWaitFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case path == "/api/v4/user":
 		out = gitlab.User{Username: "me"}
+	case path == "/api/graphql":
+		// The merge checks: none, and they never change.
+		out = map[string]any{"data": map[string]any{"project": map[string]any{"mergeRequest": map[string]any{"mergeabilityChecks": []any{}}}}}
 	case path == "/api/v4/metadata":
 		f.asked = append(f.asked, "metadata")
 		out = map[string]string{"version": f.release}

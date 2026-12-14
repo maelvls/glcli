@@ -8,7 +8,9 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/maelvls/glcli/internal/gitlab"
 	"github.com/maelvls/glcli/internal/ref"
@@ -32,6 +34,12 @@ type Snapshot struct {
 	// request and its newest version disagree on the head) even after
 	// retrying: the snapshot mixes both sides of the push.
 	Unsettled bool
+	// Checks are the mergeability checks, and ChecksFrom where they come
+	// from: "" (not fetched), graphql, or rest (guessed, failing ones only).
+	Checks     []MergeCheck
+	ChecksFrom string
+	// FetchedAt is when the snapshot was taken.
+	FetchedAt time.Time
 }
 
 // ID identifies the merge request across projects: "project_id!iid".
@@ -46,16 +54,27 @@ func Base(r ref.MR) string {
 
 const maxDiscussionPages = 20
 
-// Fetch reads the merge request, its approvals, its discussions and its
-// versions, in parallel. The four reads are not atomic: when a push lands
+// FetchOptions tune FetchWith.
+type FetchOptions struct {
+	// NoChecks skips the mergeability checks (one more request).
+	NoChecks bool
+}
+
+// Fetch is FetchWith with the default options.
+func Fetch(ctx context.Context, c *gitlab.Client, r ref.MR) (*Snapshot, error) {
+	return FetchWith(ctx, c, r, FetchOptions{})
+}
+
+// FetchWith reads the merge request, its approvals, its discussions, its
+// versions and its mergeability checks, in parallel. The four reads are not atomic: when a push lands
 // in between (the merge request and its newest version disagree on the
 // head), it reads again, up to three times, and else marks the snapshot
 // Unsettled.
-func Fetch(ctx context.Context, c *gitlab.Client, r ref.MR) (*Snapshot, error) {
+func FetchWith(ctx context.Context, c *gitlab.Client, r ref.MR, o FetchOptions) (*Snapshot, error) {
 	var s *Snapshot
 	for attempt := 0; attempt < 3; attempt++ {
 		var err error
-		if s, err = fetchOnce(ctx, c, r); err != nil {
+		if s, err = fetchOnce(ctx, c, r, o); err != nil {
 			return nil, err
 		}
 		if len(s.Versions) == 0 || s.Versions[0].HeadCommitSHA == s.MR.SHA {
@@ -107,16 +126,36 @@ func PipelineIsHead(ctx context.Context, c *gitlab.Client, m gitlab.MergeRequest
 	return slices.Contains(parents.([]string), m.SHA), nil
 }
 
-func fetchOnce(ctx context.Context, c *gitlab.Client, r ref.MR) (*Snapshot, error) {
-	s := &Snapshot{Ref: r}
+func fetchOnce(ctx context.Context, c *gitlab.Client, r ref.MR, o FetchOptions) (*Snapshot, error) {
+	s := &Snapshot{Ref: r, FetchedAt: time.Now()}
 	base := Base(r)
 	var wg sync.WaitGroup
-	errs := make([]error, 4)
+	errs := make([]error, 5)
 	run := func(i int, f func() error) {
 		wg.Add(1)
 		go func() { defer wg.Done(); errs[i] = f() }()
 	}
-	run(0, func() error { return c.Get(ctx, base, nil, &s.MR) })
+	var (
+		checks   []MergeCheck
+		checksOK bool
+	)
+	// GraphQL wants the project path: a numeric ID waits for the merge
+	// request, which gives the path.
+	_, numeric := strconv.Atoi(r.Project)
+	byPath := numeric != nil
+	if !o.NoChecks && byPath {
+		run(4, func() (err error) {
+			checks, checksOK, err = fetchChecks(ctx, c, r.Project, r.IID)
+			return err
+		})
+	}
+	run(0, func() error {
+		q := url.Values{}
+		if !o.NoChecks {
+			q.Set("include_diverged_commits_count", "true")
+		}
+		return c.Get(ctx, base, q, &s.MR)
+	})
 	run(1, func() error { return c.Get(ctx, base+"/approvals", nil, &s.Approvals) })
 	run(2, func() error {
 		var err error
@@ -132,19 +171,54 @@ func fetchOnce(ctx context.Context, c *gitlab.Client, r ref.MR) (*Snapshot, erro
 			return nil, err
 		}
 	}
+	if o.NoChecks {
+		return s, nil
+	}
+	if !byPath {
+		var err error
+		if checks, checksOK, err = fetchChecks(ctx, c, projectPath(s.MR), r.IID); err != nil {
+			return nil, err
+		}
+	}
+	if checksOK {
+		s.Checks, s.ChecksFrom = checks, checksGraphQL
+		return s, nil
+	}
+	method, err := mergeMethod(ctx, c, s.MR.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	s.Checks, s.ChecksFrom = restChecks(s.MR, method), checksREST
 	return s, nil
+}
+
+// projectPath is the full path of the project of m.
+func projectPath(m gitlab.MergeRequest) string {
+	p, _, _ := strings.Cut(m.References.Full, "!")
+	return p
 }
 
 // People decides whose notes count as human comments.
 type People struct {
 	Me     string
 	Ignore map[string]bool
+	// Include are usernames that count although they look like bots, such
+	// as a reviewer that runs under a service account. The keys of Ignore
+	// and Include are lowercase.
+	Include map[string]bool
 }
 
-// Human reports whether u is a person other than me, not a bot and not
+// Human reports whether u is a person other than me, not ignored, and
+// not a bot unless included. An author both included and ignored is
 // ignored.
 func (p People) Human(u gitlab.User) bool {
-	return u.Username != p.Me && !gitlab.IsBot(u.Username) && !p.Ignore[u.Username]
+	// GitLab usernames ignore case: the keys of Ignore and Include are
+	// lowercase (see newPeople).
+	name := strings.ToLower(u.Username)
+	if u.Username == p.Me || p.Ignore[name] {
+		return false
+	}
+	return p.Include[name] || !gitlab.IsBot(u.Username)
 }
 
 // ApprovedBy lists who approved.
