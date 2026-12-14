@@ -262,6 +262,15 @@ func readFiles(fsys fs.FS) (map[string][]byte, error) {
 		if d.IsDir() {
 			return nil
 		}
+		// A FIFO or a device would block the read, or never end it: say the
+		// skill cannot be compared instead. fs.Stat follows a symlink.
+		info, err := fs.Stat(fsys, p)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", p)
+		}
 		data, err := fs.ReadFile(fsys, p)
 		files[p] = data
 		return err
