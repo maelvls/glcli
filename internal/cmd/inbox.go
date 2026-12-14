@@ -44,6 +44,8 @@ type inboxResult struct {
 	Items     []inbox.Item `json:"items"`
 	CheckedAt time.Time    `json:"checked_at"`
 	TimedOut  bool         `json:"timed_out,omitempty"`
+	// unread are the merge requests that could not be read.
+	unread []string
 }
 
 func collectInbox(ctx context.Context, rt *cli.Runtime, f inboxFlags) (*inboxResult, []inbox.Item, error) {
@@ -82,7 +84,7 @@ func collectInbox(ctx context.Context, rt *cli.Runtime, f inboxFlags) (*inboxRes
 	for _, w := range res.Warnings {
 		rt.Warnf("%s", w)
 	}
-	return &inboxResult{Me: me, Host: host, CheckedAt: checkedAt}, res.Items, nil
+	return &inboxResult{Me: me, Host: host, CheckedAt: checkedAt, unread: res.Unread}, res.Items, nil
 }
 
 func filterItems(items []inbox.Item, since time.Time, all bool) []inbox.Item {
@@ -113,7 +115,10 @@ or the default one), newest first:
             comment, and not approved by me), new_replies (in a thread I
             took part in, or mentioning me, after my last comment)
   authored  my open merge requests: new_comments (after my last comment
-            or push), pipeline_failed, ready_to_merge
+            or push), pipeline_failed, needs_rebase (the merge check
+            NEED_REBASE fails: the target branch moved and the project
+            merges fast-forward only or with a rebase), conflict,
+            ready_to_merge
   todo      my pending to-do items (mentions, directly addressed, approval
             required, failed builds...); those about a merge request above
             are merged into it as todo:<action> reasons
@@ -154,7 +159,7 @@ todo_ids, body}], checked_at}.`,
 	}
 	addInboxFlags(cmd, &f)
 	cmd.Flags().BoolVar(&f.all, "all", false, "Also list the merge requests that wait on nobody but their author or other reviewers")
-	cmd.AddCommand(newInboxWait(rt))
+	cmd.AddCommand(newInboxWait(rt), newInboxWatch(rt))
 	return cmd
 }
 
