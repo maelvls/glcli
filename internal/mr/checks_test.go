@@ -60,13 +60,33 @@ func TestMergeChecksEvent(t *testing.T) {
 
 	// Still checking: no event, and the cursor keeps the last known set.
 	prev = NewCursor(s)
-	s.Checks = append(checks("CONFLICT"), MergeCheck{Identifier: "CI_MUST_PASS", Status: "CHECKING"})
+	s.Checks = append(checks("NOT_APPROVED"), MergeCheck{Identifier: "CONFLICT", Status: "CHECKING"})
 	if events, _ = d.Events(context.Background(), prev, s); len(events) != 0 {
 		t.Errorf("while checking: %+v", events)
 	}
 	next := NewCursor(s).KeepChecks(prev)
 	if !next.Checked || len(next.Blocked) != 0 {
 		t.Errorf("kept = %+v", next)
+	}
+
+	// A running pipeline (CI_MUST_PASS CHECKING) blocks the merge: it does
+	// not hide the other checks for the length of the pipeline.
+	s.Checks = append(checks("NEED_REBASE"), MergeCheck{Identifier: "CI_MUST_PASS", Status: "CHECKING"})
+	if failing, ok := s.Blocked(); !ok || !slices.Equal(failing, []string{"CI_MUST_PASS", "NEED_REBASE"}) {
+		t.Errorf("while CI runs: %v %v", failing, ok)
+	}
+}
+
+func TestMRWaitBaseline(t *testing.T) {
+	// A cursor without merge checks takes them from the first snapshot
+	// that knows them.
+	s := snapshot()
+	s.Checks, s.ChecksFrom = checks("NOT_APPROVED"), checksGraphQL
+	prev := NewCursor(s)
+	prev.Checked, prev.Blocked = false, nil
+	prev = prev.WithChecksOf(s)
+	if !prev.Checked || !slices.Equal(prev.Blocked, []string{"NOT_APPROVED"}) {
+		t.Errorf("baseline = %+v", prev)
 	}
 }
 

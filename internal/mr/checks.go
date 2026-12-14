@@ -115,7 +115,10 @@ func restChecks(m gitlab.MergeRequest, method string) []MergeCheck {
 
 // Blocked lists the identifiers of the failing merge checks, sorted. ok
 // is false when they are not known: not fetched, GitLab still checking,
-// or the merge request is not open (nothing to merge).
+// or the merge request is not open (nothing to merge). CI_MUST_PASS is
+// CHECKING for as long as the head pipeline runs: it counts as failing
+// (CI blocks the merge, as with REST's ci_still_running) instead of
+// hiding the other checks for the whole pipeline.
 func (s *Snapshot) Blocked() (failing []string, ok bool) {
 	if s.ChecksFrom == checksNone || s.MR.State != "opened" {
 		return nil, false
@@ -130,6 +133,10 @@ func (s *Snapshot) Blocked() (failing []string, ok bool) {
 	for _, c := range s.Checks {
 		switch c.Status {
 		case "CHECKING":
+			if c.Identifier == "CI_MUST_PASS" {
+				failing = append(failing, c.Identifier)
+				continue
+			}
 			return nil, false
 		case "FAILED":
 			failing = append(failing, c.Identifier)

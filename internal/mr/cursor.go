@@ -72,6 +72,18 @@ func (c Cursor) KeepChecks(prev Cursor) Cursor {
 	return c
 }
 
+// WithChecksOf gives c the merge checks of s when c does not know them (a
+// cursor taken while GitLab was checking, or by an older glcli): changes
+// are then computed from there, instead of never.
+func (c Cursor) WithChecksOf(s *Snapshot) Cursor {
+	if !c.Checked {
+		if b, ok := s.Blocked(); ok {
+			c.Checked, c.Blocked = true, b
+		}
+	}
+	return c
+}
+
 func shortID(id string) string {
 	if len(id) > idPrefix {
 		return id[:idPrefix]

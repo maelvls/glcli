@@ -110,6 +110,7 @@ Prints {ref, url, title, state, ..., cursor, events}.`,
 			if out.Events, err = d.Events(ctx, prev, s); err != nil {
 				return err
 			}
+			out.Cursor = mr.NewCursor(s).KeepChecks(prev).Encode()
 			return rt.Print(out, "events")
 		},
 	}
@@ -225,6 +226,7 @@ When --timeout runs out: events [], timed_out true, and mr.cursor is the
 					return false, nil // a push is landing: look again next time
 				}
 				last = s
+				prev = prev.WithChecksOf(s)
 				events, err := d.Events(ctx, prev, s)
 				if err != nil {
 					return false, err

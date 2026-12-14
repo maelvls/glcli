@@ -350,7 +350,10 @@ func addBehind(ctx context.Context, c *gitlab.Client, s *mr.Snapshot, it *Item) 
 // request was last updated.
 func behindSince(ctx context.Context, c *gitlab.Client, s *mr.Snapshot) (time.Time, error) {
 	if len(s.Versions) > 0 && s.Versions[0].BaseCommitSHA != "" {
-		q := url.Values{"ref_name": {s.Versions[0].BaseCommitSHA + ".." + s.MR.TargetBranch}}
+		// first_parent: the commits that landed on the target branch (a
+		// merge commit dates the merge), not those of the branches merged
+		// into it, which can be much older.
+		q := url.Values{"ref_name": {s.Versions[0].BaseCommitSHA + ".." + s.MR.TargetBranch}, "first_parent": {"true"}}
 		commits, _, err := gitlab.GetAll[struct {
 			CommittedDate time.Time `json:"committed_date"`
 		}](ctx, c, "projects/"+strconv.Itoa(s.MR.ProjectID)+"/repository/commits", q, 3)

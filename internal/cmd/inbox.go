@@ -119,7 +119,8 @@ or the default one), newest first:
   authored  my open merge requests: new_comments (after my last comment
             or push), pipeline_failed, needs_rebase (the merge check
             NEED_REBASE fails: the target branch moved and the project
-            merges fast-forward only), conflict, ready_to_merge
+            merges fast-forward only or with a rebase), conflict,
+            ready_to_merge
   todo      my pending to-do items (mentions, directly addressed, approval
             required, failed builds...); those about a merge request above
             are merged into it as todo:<action> reasons
