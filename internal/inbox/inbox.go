@@ -677,7 +677,10 @@ func addBehind(ctx context.Context, c *gitlab.Client, s *mr.Snapshot, it *Item) 
 	if s.MR.Draft {
 		return nil // not trying to merge yet, as for ready_to_merge
 	}
-	failing, _ := s.Blocked()
+	failing, err := mr.BlockedOrGuessed(ctx, c, s)
+	if err != nil {
+		return err
+	}
 	var reasons []string
 	if slices.Contains(failing, "NEED_REBASE") {
 		reasons = append(reasons, "needs_rebase")

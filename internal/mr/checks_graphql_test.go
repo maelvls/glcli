@@ -89,6 +89,11 @@ func TestChecksGraphQLHiccup(t *testing.T) {
 	if next := NewCursor(s).KeepChecks(prev); !slices.Equal(next.Blocked, prev.Blocked) {
 		t.Errorf("next cursor = %+v", next)
 	}
+	// The inbox, which keeps no cursor, takes REST's guess then: it knows
+	// NEED_REBASE and CONFLICT.
+	if failing, err := BlockedOrGuessed(context.Background(), c, s); err != nil || !slices.Equal(failing, []string{"NEED_REBASE"}) {
+		t.Errorf("inbox after a hiccup: %v %v", failing, err)
+	}
 
 	// The same error from a GitLab that never gave checks (an older one):
 	// REST's guess, as before.

@@ -127,6 +127,26 @@ func setChecks(ctx context.Context, c *gitlab.Client, s *Snapshot, g graphQLChec
 	return nil
 }
 
+// BlockedOrGuessed is Blocked, or else, after a GraphQL hiccup left the
+// checks unknown (see setChecks), REST's guess: it knows CONFLICT and
+// NEED_REBASE, which an inbox must not lose for one look.
+func BlockedOrGuessed(ctx context.Context, c *gitlab.Client, s *Snapshot) ([]string, error) {
+	if failing, ok := s.Blocked(); ok {
+		return failing, nil
+	}
+	if s.ChecksFrom != checksNone || s.ChecksWarning == "" || s.MR.State != "opened" {
+		return nil, nil
+	}
+	method, err := mergeMethod(ctx, c, s.MR.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	guess := *s
+	guess.Checks, guess.ChecksFrom = restChecks(s.MR, method), checksREST
+	failing, _ := guess.Blocked()
+	return failing, nil
+}
+
 // mergeMethods caches the merge method of projects (host/id), for
 // mergeMethodTTL: a watch sees a change of setting soon enough.
 var mergeMethods sync.Map
