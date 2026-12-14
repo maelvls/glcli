@@ -7,7 +7,7 @@ description: "GitLab CLI for agents: what waits on the user across all projects 
 
 Use `glcli` from `$PATH`. If it is missing, tell the user: `go install github.com/maelvls/glcli/cmd/glcli@latest`, then `glcli skills install`. This skill is embedded in the binary: after an upgrade, `glcli skills install --overwrite` updates it.
 
-`glcli --help` and each subcommand's `--help` are authoritative: they document every flag and the JSON each command prints. If a capability named here is absent from the installed help, report version skew instead of guessing.
+`glcli --help` and each subcommand's `--help` are authoritative: they document every flag and the JSON each command prints. If a capability named here is absent from the installed help, report version skew, with the output of `glcli version` (a glcli that does not know `version` is older than this skill; `glcli skills list`, which only reads, says whether the skill installed in `~/.claude/skills`, or in `--dir`, differs from the binary's), instead of guessing.
 
 glcli reads glab's hosts and tokens (`~/.config/glab-cli/config.yml`): if a token is missing or rejected, tell the user to run `glab auth login --hostname <host>`. `glcli auth status` lists the hosts without calling GitLab.
 
@@ -25,7 +25,7 @@ glcli v1 only reads. For writes (comments, replies, resolving threads, approving
 
 ## Use cases
 
-**Was I asked for a review, or answered, anywhere?** `glcli inbox` lists, newest first, the open merge requests I review (`review_requested`, `new_commits` after my review, `new_replies` in my threads or mentioning me), my own merge requests (`new_comments`, `pipeline_failed`, `needs_rebase` when the target branch moved in a fast-forward-only project, `conflict`, `ready_to_merge`), and my pending to-do items (`todo:<action>`; merged into the merge request they are about). It looks at the last 14 days unless `--since`. To be told of the next one: `glcli inbox wait --since <checked_at of the previous inbox>`, in the background.
+**Was I asked for a review, or answered, anywhere?** `glcli inbox` lists, newest first, the open merge requests I review (`review_requested`, `new_commits` after my review (on GitLab 18.2+, a rebase that keeps the patch ID does not count and `at` is when the unseen change arrived; older GitLab: every push counts), `new_replies` in my threads or mentioning me), my own merge requests (`new_comments`, `pipeline_failed`, `needs_rebase` when the target branch moved in a fast-forward-only project, `conflict`, `ready_to_merge`), and my pending to-do items (`todo:<action>`; merged into the merge request they are about). It looks at the last 14 days unless `--since`. To be told of the next one: `glcli inbox wait --since <checked_at of the previous inbox>`, in the background.
 
 **Watch a merge request for comments or pushes.** `glcli mr get <mr>` prints the state and a `cursor`. Then `glcli mr wait <mr> --cursor <cursor>` in the background: it exits on a push that changes the code, a comment by someone else, a resolved or reopened thread, an approval, a merge or a close (`--on` changes the list; my own actions do not count unless `--include-mine`). It prints every `event` since the cursor and `mr.cursor`, the cursor to wait again from: pass it to the next `mr wait` so that nothing is missed. On `--timeout` it prints `timed_out: true` and the cursor it started from.
 
@@ -33,7 +33,7 @@ glcli v1 only reads. For writes (comments, replies, resolving threads, approving
 
 - `inbox watch` lines: `{kind, reasons, ref, title, author, at, draft, pipeline, body, url}`. An item is printed when it starts waiting on the user, when its `at` moves, or when it gets a new reason.
 - `mr watch` lines: `{kind, ref, at, by, mine, ...}` with, per kind, `sha`/`rebase_only`/`commits`/`commit` (push), `discussion_id`/`reply`/`thread_mine`/`file`/`line`/`body` (comment, resolved, unresolved), `state` (state), `status` (pipeline), `failing`/`added`/`cleared` (merge_checks), and a `url` to fetch the details from. `--on` and `--include-mine` work as for `mr wait`, but `mr watch` also prints `merge_checks` by default.
-- A `merge_checks` line, `{"kind":"merge_checks", ref, at, "failing":[...], "added":[...], "cleared":[...], url}`, comes whenever the set of failing merge checks changes: `added: ["NEED_REBASE"]` means the target branch moved and the merge request must be rebased before it can merge; `CONFLICT`, `CI_MUST_PASS`, `DISCUSSIONS_NOT_RESOLVED`, `NOT_APPROVED`, `DRAFT_STATUS`... are GitLab's identifiers. `failing: []` means nothing blocks the merge any more. A resumed watch does not print the same set again.
+- A `merge_checks` line, `{"kind":"merge_checks", ref, at, "failing":[...], "added":[...], "cleared":[...], url}`, comes whenever the set of failing merge checks changes: `added: ["NEED_REBASE"]` means the target branch moved and the merge request must be rebased before it can merge; `CONFLICT`, `CI_MUST_PASS`, `DISCUSSIONS_NOT_RESOLVED`, `NOT_APPROVED`, `DRAFT_STATUS`... are GitLab's identifiers. No `failing` (empty lists are left out) means nothing blocks the merge any more. A resumed watch does not print the same set again; a watch that starts from now (no state file) first prints the checks already failing, all in `added`.
 - Bodies are cut short: fetch the `url`, or run `glcli mr discussions`, for the full text.
 - Network errors are noted on stderr and the watch goes on. A line `{"kind":"error",...}` (the token was rejected) is the last one: the command exits 1; tell the user to run `glab auth login`.
 
@@ -50,7 +50,7 @@ glcli v1 only reads. For writes (comments, replies, resolving threads, approving
 ## Non-obvious behaviour
 
 - Output is one line of JSON (indented only on a terminal); empty fields are left out, but top-level lists (`items`, `events`, `discussions`, `failed_jobs`) are always present.
-- Comments by bots (`project_123_bot_…`, `*-bot`) and system notes never count as human comments; `--ignore-author` adds usernames.
+- Comments by bots (`project_123_bot_…`, service accounts `service_account_…`, `*-bot`, GitLab's own such as `GitLab-Security-Bot`) and system notes do not count as human comments; `--ignore-author` leaves out more usernames, and `--include-author` brings a bot back (a reviewer that runs under a service account). GitLab Duo reviews count: `--ignore-author GitLabDuo` leaves them out.
 - Commands are cut after 30 s (exit 124; `GLCLI_COMMAND_TIMEOUT_MS`), except the wait and watch commands. The wait commands keep trying while GitLab cannot be reached (closed lid, VPN down) and stop on any other error. Exit 130 when interrupted.
 - `--host` picks another instance (such as `code.pan.run`) for `inbox` and short references; a URL carries its host.
 - `GLCLI_DEBUG=1` traces each API call with its duration on stderr.
