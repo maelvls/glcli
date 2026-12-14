@@ -167,8 +167,11 @@ func (n renewer) Renew(rejected config.Host, generation int) (config.Host, bool,
 	reread, failed, reloads := r.reread, r.rereadErr, r.reloads
 	// The username the command goes on with, when glab's config did not
 	// record one for the rejected token: a token of another user must not
-	// be taken then either.
-	me := r.me[rejected.Name]
+	// be taken then either. A GLCLI_USER says nothing of whose token it is.
+	var me string
+	if os.Getenv("GLCLI_USER") == "" {
+		me = r.me[rejected.Name]
+	}
 	r.mu.Unlock()
 	if reloads != generation {
 		// The answer of the goroutine that read the config for this burst.

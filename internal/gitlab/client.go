@@ -236,10 +236,16 @@ func (c *Client) request(ctx context.Context, method, u, path string, body []byt
 		apiErr.Renewal = why
 		return nil, err
 	}
-	// The same host, with the other token and what goes with it.
-	h.Token, h.OAuth, h.Expiry = other.Token, other.OAuth, other.Expiry
+	// The same host, with the other token and what goes with it, unless
+	// another request installed a token since this one read it: that one
+	// came from a later Renew, and is not overwritten with this one.
 	c.mu.Lock()
-	c.renewed = &h
+	if c.renewed != nil && c.renewed.Token != h.Token {
+		h = *c.renewed
+	} else {
+		h.Token, h.OAuth, h.Expiry = other.Token, other.OAuth, other.Expiry
+		c.renewed = &h
+	}
 	c.mu.Unlock()
 	if c.Trace != nil {
 		c.Trace("%s %s %s: the token was rejected and there is another one for this host: trying again with it", method, h.Name, path)

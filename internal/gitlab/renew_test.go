@@ -208,3 +208,39 @@ func TestClientKeepsWhyNoTokenWasTried(t *testing.T) {
 		t.Errorf("requests: %q, want one", *seen)
 	}
 }
+
+// racingRenewer gives B, while another request of the client installs C
+// in between (it got C from a later Renew).
+type racingRenewer struct{ c *Client }
+
+func (racingRenewer) Generation() int { return 0 }
+
+func (r racingRenewer) Renew(rejected config.Host, _ int) (config.Host, bool, error) {
+	later := rejected
+	later.Token = "C"
+	r.c.mu.Lock()
+	r.c.renewed = &later
+	r.c.mu.Unlock()
+	rejected.Token = "B"
+	return rejected, true, nil
+}
+
+// A token installed by another request after this one read the token is
+// not overwritten with the one Renew gave this request: the request is
+// made again with the installed one.
+func TestRenewalDoesNotOverwriteALaterToken(t *testing.T) {
+	accept := "PRIVATE-TOKEN: C"
+	gl, seen := acceptOnly(t, &accept)
+	c := New(config.Host{Name: "test", Token: "A", TokenSource: "config.yml"})
+	c.BaseURL = gl.URL
+	c.Renewer = racingRenewer{c}
+	if err := c.Get(context.Background(), "user", nil, &struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"PRIVATE-TOKEN: A", "PRIVATE-TOKEN: C"}; !slices.Equal(*seen, want) {
+		t.Errorf("got %q, want %q", *seen, want)
+	}
+	if got := c.host().Token; got != "C" {
+		t.Errorf("the client went on with %q, want C", got)
+	}
+}
