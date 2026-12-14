@@ -262,7 +262,8 @@ func newMRWatch(rt *cli.Runtime) *cobra.Command {
 		Long: `Look at a merge request every --interval (1m) and print one line of JSON
 per event, the events of mr wait (see "glcli mr wait --help"):
 
-  push      new commits whose changes differ ("rebase_only": false)
+  push      new commits whose changes differ ("rebase_only": false), or
+            that could not be compared ("rebase_only" absent)
   rebase    a push that keeps the same changes (printed with kind "push"
             and "rebase_only": true)
   comment   a new comment by someone else (bots left out)
@@ -447,6 +448,9 @@ already failing, all in added, if any.`,
 				looked = true
 				if s.Unsettled {
 					return nil // a push is landing: look again next time
+				}
+				if d.AwaitsPatchID(ctx, prev, s) {
+					return nil // GitLab has not computed the patch ID of the push yet
 				}
 				if announce && !prev.Checked {
 					// The checks are known for the first time: against none

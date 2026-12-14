@@ -161,8 +161,10 @@ Events are computed against --cursor (from an earlier mr get or mr wait),
 so nothing that happened in between is missed; without it, against the
 state when the command starts. Kinds of events, selected with --on:
 
-  push      new commits whose changes differ ("rebase_only": false)
-  rebase    a push that keeps the same changes (rebase, reword)
+  push      new commits whose changes differ ("rebase_only": false), or
+            that could not be compared ("rebase_only" absent)
+  rebase    a push that keeps the same changes (rebase, reword:
+            "rebase_only": true)
   comment   a new comment by someone else (bots left out)
   thread    a thread resolved or reopened
   approval  an approval given or withdrawn
@@ -172,6 +174,17 @@ state when the command starts. Kinds of events, selected with --on:
             the set of failing merge checks changed (NEED_REBASE when the
             target branch moved, CONFLICT, CI_MUST_PASS, ...): the event
             has failing, added and cleared
+
+A push is a rebase when GitLab's patch ID of the merge request (git
+patch-id of its changes) is the same before and after. This needs
+GitLab 18.2 or newer, whose patch IDs see whitespace, and a cursor that
+carries one. One change still passes for a rebase: a push that rebases
+and also moves a change to another place of its file, where the lines
+around it are the same. Without patch IDs (older GitLab, a cursor
+printed by an older glcli) glcli compares the two diffs itself, and they
+must be identical: a rebase onto a target branch that added or removed
+lines anywhere above a change in the same file, or changed the lines
+next to it, then counts as a push.
 
 --on defaults to push,comment,thread,approval,state. What I did myself
 (my push, my approval, my resolve, my merge, my close) does not end the
@@ -240,7 +253,12 @@ When --timeout runs out: events [], timed_out true, and mr.cursor is the
 				if s.Unsettled {
 					return false, nil // a push is landing: look again next time
 				}
+				// Kept before the patch ID is awaited: a timeout during
+				// that wait still prints the merge request.
 				last = s
+				if d.AwaitsPatchID(ctx, prev, s) {
+					return false, nil // GitLab has not computed the patch ID of the push yet
+				}
 				prev = prev.WithChecksOf(s)
 				events, err := d.Events(ctx, prev, s)
 				if err != nil {

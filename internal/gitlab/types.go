@@ -154,16 +154,24 @@ type Version struct {
 	PatchIDSHA string `json:"patch_id_sha"`
 }
 
-// VersionDiff is one file of a version.
+// VersionDiff is one file of a version, or of a comparison.
 type VersionDiff struct {
-	OldPath     string `json:"old_path"`
-	NewPath     string `json:"new_path"`
+	OldPath string `json:"old_path"`
+	NewPath string `json:"new_path"`
+	// AMode and BMode are the modes of the file before and after, in
+	// octal: "100644", "100755", and "0" on the side where it is absent.
+	AMode       string `json:"a_mode"`
+	BMode       string `json:"b_mode"`
 	Diff        string `json:"diff"`
 	NewFile     bool   `json:"new_file"`
 	RenamedFile bool   `json:"renamed_file"`
 	DeletedFile bool   `json:"deleted_file"`
-	TooLarge    bool   `json:"too_large"`
-	Collapsed   bool   `json:"collapsed"`
+	// TooLarge and Collapsed say that GitLab left the diff out (it is
+	// then empty). The compare API only sends them from GitLab 18.4 on:
+	// nil means GitLab did not say, not that the diff is whole. Before
+	// 18.4, a diff left out is empty and nothing tells.
+	TooLarge  *bool `json:"too_large"`
+	Collapsed *bool `json:"collapsed"`
 }
 
 // VersionDetail is GET .../versions/:id.
