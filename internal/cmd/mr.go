@@ -223,6 +223,11 @@ When --timeout runs out: events [], timed_out true, and mr.cursor is the
 			}
 			var res result
 			var last *mr.Snapshot
+			// Failing merge checks are a state, not a history: each look
+			// compares them with the previous look, else a change that did
+			// not end the wait (my rebase clearing behind_ff) and its undo
+			// (the target moving again) would cancel out.
+			checks := prev.Blockers
 			timedOut, err := rt.Poll(ctx, w.interval, w.timeout, func() (bool, error) {
 				s, err := mr.Fetch(ctx, m.client, m.ref)
 				if err != nil {
@@ -235,10 +240,13 @@ When --timeout runs out: events [], timed_out true, and mr.cursor is the
 					return false, nil // a push is landing: look again next time
 				}
 				last = s
-				events, err := d.Events(ctx, prev, s)
+				from := prev
+				from.Blockers = checks
+				events, err := d.Events(ctx, from, s)
 				if err != nil {
 					return false, err
 				}
+				checks = s.Blockers()
 				var triggered []string
 				for _, e := range events {
 					if selects(on, cmd.Flags().Changed("on"), e, s, m.people.Me) && (!e.Mine || includeMine) && !slices.Contains(triggered, e.Trigger()) {
@@ -266,6 +274,7 @@ When --timeout runs out: events [], timed_out true, and mr.cursor is the
 			}
 			if timedOut {
 				res = result{MR: res.MR, TimedOut: true}
+				prev.Blockers = checks
 				res.MR.Cursor = prev.Encode()
 				rt.Hintf("Nothing to wait for happened within %s: to wait again without missing anything, pass --cursor %s.", w.timeout, res.MR.Cursor)
 			}
