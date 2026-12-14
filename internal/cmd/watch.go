@@ -495,7 +495,7 @@ already failing, all in added, if any.`,
 	}
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Start from this cursor (from mr get or mr wait) instead of the state file")
 	cmd.Flags().StringSliceVar(&on, "on", mr.WatchDefaultTriggers, "Kinds of event to print: "+strings.Join(mr.Triggers, ", "))
-	cmd.Flags().BoolVar(&includeMine, "include-mine", false, "Also print my own pushes, approvals, resolves and merges")
+	cmd.Flags().BoolVar(&includeMine, "include-mine", false, "Also print my own pushes, approvals, resolves, merges and closes")
 	cmd.Flags().IntVar(&maxChars, "max-chars", 240, "Cut comment bodies after this many characters")
 	cmd.Flags().StringSliceVar(&ignore, "ignore-author", nil, "Usernames whose comments do not count (bots are already left out); repeatable")
 	cmd.Flags().StringSliceVar(&include, "include-author", nil, includeAuthorUsage)
