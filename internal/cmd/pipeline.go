@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -150,6 +151,20 @@ func (t *pipelineTarget) collect(ctx context.Context, o pipeline.Options) (*pipe
 		return pipeline.FromMR(*t.fork, err), nil
 	}
 	return r, err
+}
+
+// unreadableSince reports whether r has an unreadable pipeline that the
+// report last does not have: one that appeared since, of which r may lack
+// its own downstream pipelines.
+func unreadableSince(r, last *pipeline.Report) bool {
+	seen := map[int]bool{last.Pipeline.ID: true}
+	for _, s := range last.Downstream {
+		seen[s.ID] = true
+	}
+	if r.Pipeline.Unreadable && !seen[r.Pipeline.ID] {
+		return true
+	}
+	return slices.ContainsFunc(r.Downstream, func(s pipeline.Summary) bool { return s.Unreadable && !seen[s.ID] })
 }
 
 // noPipelineHint says why the commit has no pipeline, as far as can be
@@ -456,12 +471,14 @@ pipeline), 1 on error, 130 when interrupted.`,
 					return ctx.Err()
 				}
 				switch {
-				case err == nil && !r.Running && r.Partial() && last != nil && last.Running && !last.Partial():
+				case err == nil && !r.Running && last != nil && last.Running && !last.Partial() && unreadableSince(r, last):
 					// The polls read the whole tree, and it was running. This
 					// read lacks part of it (a pipeline that appeared since,
 					// and cannot be read): it cannot tell that the tree has
 					// finished, so the result stays what the last poll saw,
-					// timed out.
+					// timed out. A pipeline the polls saw whose failed jobs
+					// alone are refused (the polls do not ask for jobs) does
+					// not hide any of the tree: that read is the result.
 					for _, warning := range r.Warnings {
 						rt.Warnf("%s", warning)
 					}

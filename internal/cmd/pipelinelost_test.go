@@ -254,6 +254,43 @@ func TestPipelineWaitPartialReadAtTheTimeout(t *testing.T) {
 	}
 }
 
+// At the read made at --timeout, the tree has just finished, and GitLab
+// refuses the failed jobs of pipeline 20, which the polls saw but never
+// asked the jobs of. No pipeline is hidden: the result is that read, a
+// finished tree, not what the last poll saw.
+func TestPipelineWaitJobsRefusedAtTheTimeout(t *testing.T) {
+	running := func(int) string { return "running" }
+	l := &lostTree{status20: running, status30: running}
+	e := newWaitEnv(t, l.answers)
+	if code, out := e.wait(t, "--timeout", "2m"); code != 0 || string(out["timed_out"]) != "true" {
+		t.Fatalf("exit %d, %s (stderr: %s)", code, e.stdout.String(), e.stderr.String())
+	}
+	last := l.nth[waitPipeline+"/bridges"]
+
+	l = &lostTree{refuse: func(path string, _, _ int) int {
+		if path == e2ePipeline+"/jobs" {
+			return 403
+		}
+		return 0
+	}}
+	done := func(int) string {
+		if l.nth[waitPipeline+"/bridges"] == last {
+			return "failed"
+		}
+		return "running"
+	}
+	l.status20, l.status30 = done, done
+	e = newWaitEnv(t, l.answers)
+	code, _ := e.wait(t, "--timeout", "2m")
+	if code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, e.stderr.String())
+	}
+	res := e.downstreamResult(t)
+	if res.TimedOut || res.Running || len(res.Downstream) != 2 || res.Downstream[0].Status != "failed" || !res.Downstream[0].Unreadable {
+		t.Errorf("want the finished tree of the read made at the timeout, with pipeline 20 unreadable, got %s", e.stdout.String())
+	}
+}
+
 // What the token could never read in this wait is not lost: the wait does
 // without it from the first poll to the last, as "pipeline get" does.
 func TestPipelineWaitNeverReadableIsNotAnError(t *testing.T) {
