@@ -113,6 +113,17 @@ Prints {ref, url, title, state, ..., cursor, events}.`,
 	return cmd
 }
 
+// selects reports whether --on selects e. merge_checks, in the default
+// --on, counts only on my own merge requests: only the author can fix
+// them, and a reviewer would be woken each time the target branch moves.
+// Named in --on, it counts on any merge request.
+func selects(on []string, onSet bool, e mr.Event, s *mr.Snapshot, me string) bool {
+	if !slices.Contains(on, e.Trigger()) {
+		return false
+	}
+	return onSet || e.Trigger() != "merge_checks" || s.MR.Author.Username == me
+}
+
 func warnTruncated(rt *cli.Runtime, s *mr.Snapshot) {
 	if s.DiscussionsTruncated {
 		rt.Warnf("more than 2000 discussions: only the first 2000 were read")
@@ -155,8 +166,9 @@ state when the command starts. Kinds of events, selected with --on:
             the source lacks) and status (detailed_merge_status, which
             shows only the first failing check)
 
---on defaults to push,comment,thread,approval,state,merge_checks. What I
-did myself (my push, my approval, my resolve) does not end the wait unless
+--on defaults to push,comment,thread,approval,state,merge_checks, with
+merge_checks only on my own merge requests (name it in --on to get it on
+any merge request). What I did myself (my push, my approval, my resolve) does not end the wait unless
 --include-mine. Every event since the cursor is printed, including those
 that did not end the wait, each with its "kind".
 
@@ -228,7 +240,7 @@ When --timeout runs out: events [], timed_out true, and mr.cursor is the
 				}
 				var triggered []string
 				for _, e := range events {
-					if slices.Contains(on, e.Trigger()) && (!e.Mine || includeMine) && !slices.Contains(triggered, e.Trigger()) {
+					if selects(on, cmd.Flags().Changed("on"), e, s, m.people.Me) && (!e.Mine || includeMine) && !slices.Contains(triggered, e.Trigger()) {
 						triggered = append(triggered, e.Trigger())
 					}
 				}

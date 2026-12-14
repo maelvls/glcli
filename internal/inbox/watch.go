@@ -130,8 +130,10 @@ type Line struct {
 	At       time.Time `json:"at"`
 	Draft    bool      `json:"draft,omitempty"`
 	Pipeline string    `json:"pipeline,omitempty"`
-	Body     string    `json:"body,omitempty"`
-	URL      string    `json:"url"`
+	// Blockers say why needs_rebase: behind_ff, conflict, need_rebase.
+	Blockers []string `json:"blockers,omitempty"`
+	Body     string   `json:"body,omitempty"`
+	URL      string   `json:"url"`
 }
 
 // Brief cuts an item down to a notification: the title and body are cut
@@ -146,6 +148,7 @@ func Brief(it Item, maxChars int) Line {
 		At:       it.At,
 		Draft:    it.Draft,
 		Pipeline: it.Pipeline,
+		Blockers: it.Blockers,
 		Body:     mr.Truncate(mr.OneLine(it.Body), 2*maxChars),
 		URL:      it.URL,
 	}

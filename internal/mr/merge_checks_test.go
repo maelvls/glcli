@@ -29,7 +29,8 @@ func TestBlockers(t *testing.T) {
 		{"ff, up to date", blocked("ff", 0, false, "mergeable"), nil},
 		{"unknown merge method", blocked("", 3, false, "mergeable"), nil},
 		{"conflict", blocked("merge", 3, true, "conflict"), []string{"conflict"}},
-		{"everything", blocked("ff", 2, true, "need_rebase"), []string{"behind_ff", "conflict", "need_rebase"}},
+		{"everything", blocked("ff", 2, true, "need_rebase"), []string{"behind_ff", "conflict"}},
+		{"need_rebase, merge method unknown", blocked("", 2, false, "need_rebase"), []string{"need_rebase"}},
 		{"merged", func() *Snapshot { s := blocked("ff", 3, true, "need_rebase"); s.MR.State = "merged"; return s }(), nil},
 	}
 	for _, tt := range tests {
@@ -77,6 +78,11 @@ func TestMergeChecksEvents(t *testing.T) {
 	l := Brief(got[0], "g/p!1", "https://mr", 100)
 	if l.Kind != "merge_checks" || l.Blocked == nil || !*l.Blocked || !slices.Equal(l.Why, []string{"behind_ff"}) || *l.Behind != 4 || l.Status != "not_approved" || l.URL != "https://mr" {
 		t.Errorf("line: %+v", l)
+	}
+
+	// An approval turning not_approved into need_rebase: nothing.
+	if got := events(NewCursor(behind), blocked("ff", 4, false, "need_rebase")); len(got) != 0 {
+		t.Errorf("approved: %+v", got)
 	}
 
 	// Unchanged (whatever the count of commits behind): nothing.
@@ -131,5 +137,30 @@ func TestCursorKeepsBlockers(t *testing.T) {
 	v := NewView(s, People{Me: "me"}, ViewOptions{})
 	if !slices.Equal(v.Blockers, []string{"behind_ff", "conflict"}) || v.MergeMethod != "ff" || *v.Behind != 4 {
 		t.Errorf("view: %+v", v)
+	}
+}
+
+// My own rebase clearing behind_ff is mine: it does not end my wait.
+func TestMergeChecksClearedByPushIsThePushers(t *testing.T) {
+	s := blocked("ff", 0, false, "not_approved")
+	s.Discussions[1].Notes[0].Author.Username = "me" // "added 1 commit"
+	prev := Cursor{SHA: "head1", State: "opened", MaxNote: 20, Approvers: []string{"bob"}, Pipeline: "9:failed", Blockers: []string{"behind_ff"}}
+	c := fakeCompare(t, map[string]string{"head1..head2": "@@ -1 +1 @@\n-old\n+new\n"})
+	d := &Differ{Client: c, People: People{Me: "me"}}
+	events, err := d.Events(context.Background(), prev, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var push, checks *Event
+	for i := range events {
+		switch events[i].Kind {
+		case "push":
+			push = &events[i]
+		case "merge_checks":
+			checks = &events[i]
+		}
+	}
+	if push == nil || checks == nil || !push.Mine || !checks.Mine || checks.By != "me" {
+		t.Fatalf("events = %+v", events)
 	}
 }

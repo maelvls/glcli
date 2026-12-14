@@ -5,6 +5,7 @@ package mr
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -84,7 +85,9 @@ var mergeMethods sync.Map
 
 // MergeMethod returns the merge method of a project (merge, rebase_merge,
 // ff). A project that cannot be read gives "" (and is asked again next
-// time); only a transient error is returned.
+// time); a transient error, a rejected token or a cancelled context is
+// returned, so that such a look does not drop behind_ff and read as the
+// blockers clearing.
 func MergeMethod(ctx context.Context, c *gitlab.Client, projectID int) (string, error) {
 	key := c.Host.Name + "/" + strconv.Itoa(projectID)
 	if m, ok := mergeMethods.Load(key); ok {
@@ -94,7 +97,7 @@ func MergeMethod(ctx context.Context, c *gitlab.Client, projectID int) (string, 
 		MergeMethod string `json:"merge_method"`
 	}
 	if err := c.Get(ctx, "projects/"+strconv.Itoa(projectID), nil, &p); err != nil {
-		if gitlab.IsTransient(err) {
+		if gitlab.IsTransient(err) || gitlab.IsStatus(err, http.StatusUnauthorized) || ctx.Err() != nil {
 			return "", err
 		}
 		return "", nil
@@ -110,10 +113,13 @@ func MergeMethod(ctx context.Context, c *gitlab.Client, projectID int) (string, 
 //	             fast-forward (ff, rebase_merge): "Fast forward merge is not
 //	             possible. Please rebase."
 //	conflict     the changes conflict with the target branch
-//	need_rebase  GitLab's detailed_merge_status says so
+//	need_rebase  GitLab's detailed_merge_status says so (only without
+//	             behind_ff, which says the same)
 //
 // GitLab's detailed_merge_status names only the first failing check
-// (not_approved hides need_rebase), hence the first two. Nil unless the
+// (not_approved hides need_rebase), hence the first two; need_rebase is
+// left out next to behind_ff, else an approval (not_approved giving way
+// to need_rebase) would read as the blockers changing. Nil unless the
 // merge request is open.
 func (s *Snapshot) Blockers() []string {
 	m := s.MR
@@ -121,13 +127,14 @@ func (s *Snapshot) Blockers() []string {
 		return nil
 	}
 	var out []string
-	if (s.MergeMethod == "ff" || s.MergeMethod == "rebase_merge") && m.DivergedCommitsCount != nil && *m.DivergedCommitsCount > 0 {
+	behind := (s.MergeMethod == "ff" || s.MergeMethod == "rebase_merge") && m.DivergedCommitsCount != nil && *m.DivergedCommitsCount > 0
+	if behind {
 		out = append(out, "behind_ff")
 	}
 	if m.HasConflicts || m.DetailedMergeStatus == "conflict" {
 		out = append(out, "conflict")
 	}
-	if m.DetailedMergeStatus == "need_rebase" {
+	if m.DetailedMergeStatus == "need_rebase" && !behind {
 		out = append(out, "need_rebase")
 	}
 	return out

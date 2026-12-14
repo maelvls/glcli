@@ -130,8 +130,8 @@ it starts from now: run "glcli inbox" for what already waits. --since
 starts from that time instead of the state file (and then keeps the state
 file up to date); --no-state neither reads nor writes it.
 
-Each line: {kind, reasons, ref, title, author, at, draft, pipeline, body,
-url}, with the title cut after --max-chars and the body after twice that.`,
+Each line: {kind, reasons, ref, title, author, at, draft, pipeline,
+blockers, body, url}, with the title cut after --max-chars and the body after twice that.`,
 		Example: `  glcli inbox watch
   glcli inbox watch --role review,todo
   glcli inbox watch --since 2h --no-state`,
@@ -232,17 +232,15 @@ type mrWatchState struct {
 }
 
 // loadLegacyMRState reads the state file that the same mr watch had
-// before merge_checks joined the default --on: when on is that default (or
-// any --on with merge_checks), the file of the same --on without
-// merge_checks.
+// before merge_checks joined the default --on: when on is that default,
+// the file of the old default. An explicit --on with merge_checks did not
+// exist before: the file of the same --on without merge_checks is another
+// watch's, whose cursor may be days old.
 func loadLegacyMRState(name string, on []string, includeMine bool, ignore []string, st *mrWatchState) (bool, error) {
-	if !slices.Contains(on, "merge_checks") {
+	if stateKey(on) != stateKey(mr.DefaultTriggers) {
 		return false, nil
 	}
 	old := slices.DeleteFunc(slices.Clone(on), func(t string) bool { return t == "merge_checks" })
-	if len(old) == 0 {
-		return false, nil
-	}
 	path, err := state.Path("mr", name, stateKey(old), strconv.FormatBool(includeMine), stateKey(ignore))
 	if err != nil {
 		return false, nil
@@ -284,9 +282,10 @@ per event, the events of mr wait (see "glcli mr wait --help"):
             shows only the first failing check)
 
 --on selects them (default push,comment,thread,approval,state,
-merge_checks); my own actions are left out unless --include-mine. Each
-line is flushed on its own; nothing else goes to stdout. Meant to run
-under a monitor that turns each line into a notification.
+merge_checks, with merge_checks only on my own merge requests); my own
+actions are left out unless --include-mine. Each line is flushed on its
+own; nothing else goes to stdout. Meant to run under a monitor that
+turns each line into a notification.
 
 It runs until the merge request is merged or closed: it prints that
 "state" line (whatever --on and --include-mine say) and exits 0. GitLab
@@ -413,7 +412,7 @@ merge request.`,
 					prev, haveCursor, looked = mr.NewCursor(s), true, true
 					// Unlike events, failing merge checks are a state: a
 					// merge request already behind its target is said so.
-					if e, ok := mr.MergeChecksEvent(nil, s); ok && slices.Contains(on, e.Trigger()) {
+					if e, ok := mr.MergeChecksEvent(nil, s); ok && selects(on, cmd.Flags().Changed("on"), e, s, m.people.Me) {
 						if err := printLine(rt, mr.Brief(e, s.Ref.String(), s.MR.WebURL, maxChars)); err != nil {
 							return err
 						}
@@ -442,7 +441,7 @@ merge request.`,
 				printedState := false
 				for _, e := range events {
 					endsIt := e.Kind == "state" && final
-					if !endsIt && (!slices.Contains(on, e.Trigger()) || (e.Mine && !includeMine)) {
+					if !endsIt && (!selects(on, cmd.Flags().Changed("on"), e, s, m.people.Me) || (e.Mine && !includeMine)) {
 						continue
 					}
 					printedState = printedState || endsIt

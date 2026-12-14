@@ -35,7 +35,7 @@ glcli does those once:
 - `mr wait` and `mr watch` also report when a merge request becomes
   unmergeable for a reason only its author can fix (`merge_checks`: the
   target branch moved on a fast-forward project, a conflict), and when
-  that clears: GitLab's `detailed_merge_status` shows only the first
+  that clears (by default on my own merge requests): GitLab's `detailed_merge_status` shows only the first
   failing check, so `not_approved` hides "please rebase".
 - `inbox` merges the to-do list with the merge requests I review or
   authored, and says why each one waits on me.

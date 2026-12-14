@@ -13,6 +13,7 @@ import (
 	"github.com/maelvls/glcli/internal/cli"
 	"github.com/maelvls/glcli/internal/config"
 	"github.com/maelvls/glcli/internal/gitlab"
+	"github.com/maelvls/glcli/internal/mr"
 	"github.com/maelvls/glcli/internal/state"
 )
 
@@ -80,7 +81,7 @@ func fakeMR(t *testing.T, look func(n int) (state string, behind int, status int
 			if r.URL.Query().Get("include_diverged_commits_count") != "true" {
 				t.Errorf("diverged_commits_count not asked for")
 			}
-			fmt.Fprintf(w, `{"id":70,"iid":1,"project_id":7,"state":%q,"sha":"h1","diverged_commits_count":%d,"detailed_merge_status":"not_approved","web_url":"https://gl/g/p/-/merge_requests/1"}`, state, behind)
+			fmt.Fprintf(w, `{"id":70,"iid":1,"project_id":7,"author":{"username":"me"},"state":%q,"sha":"h1","diverged_commits_count":%d,"detailed_merge_status":"not_approved","web_url":"https://gl/g/p/-/merge_requests/1"}`, state, behind)
 		case strings.HasSuffix(p, "/approvals"):
 			fmt.Fprint(w, `{}`)
 		case strings.HasSuffix(p, "/versions"):
@@ -178,5 +179,23 @@ func TestMRWatchReadsLegacyStateFile(t *testing.T) {
 	}
 	if ok, _ := loadLegacyMRState(st.Ref, []string{"push", "comment", "thread", "approval", "state"}, false, nil, &got); ok {
 		t.Error("without merge_checks, there is no older file to read")
+	}
+}
+
+func TestSelectsMergeChecksForTheAuthorByDefault(t *testing.T) {
+	e := mr.Event{Kind: "merge_checks"}
+	s := &mr.Snapshot{MR: gitlab.MergeRequest{Author: gitlab.User{Username: "bob"}}}
+	if selects(mr.DefaultTriggers, false, e, s, "me") {
+		t.Error("default --on: someone else's merge request")
+	}
+	if !selects([]string{"merge_checks"}, true, e, s, "me") {
+		t.Error("--on merge_checks: any merge request")
+	}
+	s.MR.Author.Username = "me"
+	if !selects(mr.DefaultTriggers, false, e, s, "me") {
+		t.Error("default --on: my merge request")
+	}
+	if !selects(mr.DefaultTriggers, false, mr.Event{Kind: "approved"}, s, "me") || selects([]string{"push"}, true, e, s, "me") {
+		t.Error("other kinds")
 	}
 }
