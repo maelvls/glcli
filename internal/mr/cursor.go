@@ -29,6 +29,10 @@ type Cursor struct {
 	Approvers  []string `json:"a,omitempty"`
 	// Pipeline is "id:status" of the head pipeline.
 	Pipeline string `json:"p,omitempty"`
+	// Checked is true when Blocked is known: Blocked are the failing
+	// merge checks (NEED_REBASE, CI_MUST_PASS, ...).
+	Checked bool     `json:"c,omitempty"`
+	Blocked []string `json:"k,omitempty"`
 }
 
 const idPrefix = 12
@@ -53,6 +57,29 @@ func NewCursor(s *Snapshot) Cursor {
 	slices.Sort(c.Approvers)
 	if hp := s.MR.HeadPipeline; hp != nil {
 		c.Pipeline = strconv.Itoa(hp.ID) + ":" + hp.Status
+	}
+	c.Blocked, c.Checked = s.Blocked()
+	return c
+}
+
+// KeepChecks carries the merge checks of prev over when c does not know
+// them (GitLab was still checking): the next change is then computed
+// against the last known ones, not missed.
+func (c Cursor) KeepChecks(prev Cursor) Cursor {
+	if !c.Checked && c.State == "opened" && prev.Checked {
+		c.Checked, c.Blocked = true, prev.Blocked
+	}
+	return c
+}
+
+// WithChecksOf gives c the merge checks of s when c does not know them (a
+// cursor taken while GitLab was checking, or by an older glcli): changes
+// are then computed from there, instead of never.
+func (c Cursor) WithChecksOf(s *Snapshot) Cursor {
+	if !c.Checked {
+		if b, ok := s.Blocked(); ok {
+			c.Checked, c.Blocked = true, b
+		}
 	}
 	return c
 }

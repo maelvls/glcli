@@ -48,7 +48,7 @@ func TestRejectedTokenHintNamesTheVariable(t *testing.T) {
 			t.Fatalf("exit %d, want 1 (stderr: %s)", code, stderr.String())
 		}
 		got := stderr.String()
-		if !strings.Contains(got, "the token from $"+env+" was rejected by gitlab.com: unset it") {
+		if !strings.Contains(got, "the token from $"+env+" was rejected by gitlab.com: unset it (glcli then reads glab's config, once neither $GLCLI_TOKEN nor $GITLAB_TOKEN is set)") {
 			t.Errorf("the hint must name $%s, got:\n%s", env, got)
 		}
 		if strings.Contains(got, "glab auth login") {

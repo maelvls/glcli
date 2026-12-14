@@ -28,6 +28,8 @@ type pollMR struct {
 	notes      []gitlab.Note
 	approvedBy []string
 	pipeline   *gitlab.PipelineRef
+	// failing are the identifiers of its failing merge checks.
+	failing []string
 	// gone leaves it out of the lists: merged, or no longer mine to review.
 	gone bool
 }
@@ -87,6 +89,26 @@ func (f *pollGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/v4/todos":
 		f.counts["todos"]++
 		out = []gitlab.Todo{}
+	case path == "/api/graphql":
+		// The merge checks of my own merge requests: none failing.
+		f.counts["checks"]++
+		var body struct {
+			Variables struct {
+				IID string `json:"iid"`
+			} `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		iid, _ := strconv.Atoi(body.Variables.IID)
+		checks := []map[string]string{}
+		if x := f.mrs[iid]; x != nil {
+			for _, id := range x.failing {
+				checks = append(checks, map[string]string{"identifier": id, "status": "FAILED"})
+			}
+		}
+		out = map[string]any{"data": map[string]any{"project": map[string]any{"mergeRequest": map[string]any{"mergeabilityChecks": checks}}}}
+	case path == "/api/v4/projects/1/repository/commits":
+		f.counts["commits"]++
+		out = []map[string]string{{"committed_date": at(30).Format(time.RFC3339)}}
 	case path == "/api/v4/metadata":
 		f.counts["metadata"]++
 		out = map[string]string{"version": "18.5.1-ee"}
@@ -202,7 +224,7 @@ func (p *poller) poll(d time.Duration) (res *Result, total int, counts map[strin
 }
 
 // item returns the item of the merge request iid, or fails.
-func item(t *testing.T, res *Result, iid int) Item {
+func cachedItem(t *testing.T, res *Result, iid int) Item {
 	t.Helper()
 	for _, it := range res.Items {
 		if it.Ref == fmt.Sprintf("g/p!%d", iid) {
@@ -248,8 +270,8 @@ func TestCacheRequestsPerPoll(t *testing.T) {
 		}
 	}
 	p.f.change(push)
-	if res, total, counts := p.poll(interval); total != full || !slices.Equal(item(t, res, 5).Reasons, []string{"new_commits"}) {
-		t.Errorf("without the cache, after the push: %d requests, want %d: %v, reasons = %v", total, full, counts, item(t, res, 5).Reasons)
+	if res, total, counts := p.poll(interval); total != full || !slices.Equal(cachedItem(t, res, 5).Reasons, []string{"new_commits"}) {
+		t.Errorf("without the cache, after the push: %d requests, want %d: %v, reasons = %v", total, full, counts, cachedItem(t, res, 5).Reasons)
 	}
 
 	// After.
@@ -282,11 +304,11 @@ func TestCacheRequestsPerPoll(t *testing.T) {
 		if len(res.Items) != n || len(res.Warnings) != 0 {
 			t.Errorf("with the cache, %s: %d items, warnings %v, want %d items", step.name, len(res.Items), res.Warnings, n)
 		}
-		if got := item(t, res, 5); !slices.Equal(got.Reasons, step.reasons) || step.reasons != nil && !got.At.Equal(at(30)) {
+		if got := cachedItem(t, res, 5); !slices.Equal(got.Reasons, step.reasons) || step.reasons != nil && !got.At.Equal(at(30)) {
 			t.Errorf("with the cache, %s: reasons = %v at %v, want %v", step.name, got.Reasons, got.At, step.reasons)
 		}
 		for iid := 1; iid <= n; iid++ {
-			if got := item(t, res, iid); iid != 5 && got.Waiting() {
+			if got := cachedItem(t, res, iid); iid != 5 && got.Waiting() {
 				t.Errorf("with the cache, %s: !%d has reasons %v", step.name, iid, got.Reasons)
 			}
 		}
@@ -309,9 +331,9 @@ func TestCacheReadsWhatUpdatedAtDoesNotCover(t *testing.T) {
 	p.poll(interval)
 	p.poll(interval)
 
-	// Settled: the two lists, my merge request, and the approvals of the
-	// one I approved.
-	steady := map[string]int{"list": 2, "mr": 1, "approvals": 1}
+	// Settled: the two lists, my merge request and its merge checks, and
+	// the approvals of the one I approved.
+	steady := map[string]int{"list": 2, "mr": 1, "checks": 1, "approvals": 1}
 	check := func(name string, counts, want map[string]int) {
 		t.Helper()
 		if fmt.Sprint(counts) != fmt.Sprint(want) {
@@ -320,7 +342,7 @@ func TestCacheReadsWhatUpdatedAtDoesNotCover(t *testing.T) {
 	}
 	res, _, counts := p.poll(interval)
 	check("nothing changed", counts, steady)
-	if item(t, res, 1).Waiting() || item(t, res, 2).Waiting() || item(t, res, 3).Waiting() {
+	if cachedItem(t, res, 1).Waiting() || cachedItem(t, res, 2).Waiting() || cachedItem(t, res, 3).Waiting() {
 		t.Errorf("nothing changed: items = %+v", res.Items)
 	}
 
@@ -331,7 +353,7 @@ func TestCacheReadsWhatUpdatedAtDoesNotCover(t *testing.T) {
 	})
 	res, _, counts = p.poll(interval)
 	check("pipeline created", counts, steady)
-	if got := item(t, res, 1); got.Waiting() || got.Pipeline != "running" {
+	if got := cachedItem(t, res, 1); got.Waiting() || got.Pipeline != "running" {
 		t.Errorf("pipeline created: reasons = %v, pipeline %q", got.Reasons, got.Pipeline)
 	}
 	f.change(func(mrs map[int]*pollMR) {
@@ -339,7 +361,7 @@ func TestCacheReadsWhatUpdatedAtDoesNotCover(t *testing.T) {
 	})
 	res, _, counts = p.poll(interval)
 	check("pipeline failed", counts, steady)
-	if got := item(t, res, 1); !slices.Equal(got.Reasons, []string{"pipeline_failed"}) || !got.At.Equal(at(40)) || got.Pipeline != "failed" {
+	if got := cachedItem(t, res, 1); !slices.Equal(got.Reasons, []string{"pipeline_failed"}) || !got.At.Equal(at(40)) || got.Pipeline != "failed" {
 		t.Errorf("pipeline failed: reasons = %v at %v, pipeline %q", got.Reasons, got.At, got.Pipeline)
 	}
 
@@ -347,19 +369,19 @@ func TestCacheReadsWhatUpdatedAtDoesNotCover(t *testing.T) {
 	// again, and the rebase that kept the patch now waits on me.
 	f.change(func(mrs map[int]*pollMR) { mrs[2].approvedBy = []string{"alice"} })
 	res, _, counts = p.poll(interval)
-	check("my approval removed", counts, map[string]int{"list": 2, "mr": 2, "approvals": 2, "discussions": 1, "versions": 1, "metadata": 1})
-	if got := item(t, res, 2); !slices.Equal(got.Reasons, []string{"new_commits"}) || got.ApprovedByMe {
+	check("my approval removed", counts, map[string]int{"list": 2, "mr": 2, "checks": 1, "approvals": 2, "discussions": 1, "versions": 1, "metadata": 1})
+	if got := cachedItem(t, res, 2); !slices.Equal(got.Reasons, []string{"new_commits"}) || got.ApprovedByMe {
 		t.Errorf("my approval removed: reasons = %v, approved by me: %v", got.Reasons, got.ApprovedByMe)
 	}
 	// No longer among the approvers: its approvals are not read any more.
 	_, _, counts = p.poll(interval)
-	check("after my approval was removed", counts, map[string]int{"list": 2, "mr": 1})
+	check("after my approval was removed", counts, map[string]int{"list": 2, "mr": 1, "checks": 1})
 
 	// The approval of someone else goes, on a merge request I did not
 	// approve: not read, and not a reason.
 	f.change(func(mrs map[int]*pollMR) { mrs[2].approvedBy = nil })
 	_, _, counts = p.poll(interval)
-	check("the approval of someone else removed", counts, map[string]int{"list": 2, "mr": 1})
+	check("the approval of someone else removed", counts, map[string]int{"list": 2, "mr": 1, "checks": 1})
 
 	// A push on my merge request that updated_at does not show (it cannot
 	// be told from the notes kept): everything is read again.
@@ -367,9 +389,27 @@ func TestCacheReadsWhatUpdatedAtDoesNotCover(t *testing.T) {
 		mrs[1].versions = append([]gitlab.Version{version(45, "B")}, mrs[1].versions...)
 	})
 	_, _, counts = p.poll(interval)
-	check("another head", counts, map[string]int{"list": 2, "mr": 2, "approvals": 1, "discussions": 1, "versions": 1})
+	check("another head", counts, map[string]int{"list": 2, "mr": 2, "checks": 1, "approvals": 1, "discussions": 1, "versions": 1})
 	_, _, counts = p.poll(interval)
-	check("after another head", counts, map[string]int{"list": 2, "mr": 1})
+	check("after another head", counts, map[string]int{"list": 2, "mr": 1, "checks": 1})
+}
+
+// A conflict on my merge request comes when the target branch moves,
+// which does not touch the merge request: its merge checks are read at
+// each poll, while the rest is kept.
+func TestCacheReadsTheMergeChecksOfMyMergeRequests(t *testing.T) {
+	f := &pollGitLab{mrs: map[int]*pollMR{1: {author: "me", updatedAt: at(3), versions: []gitlab.Version{version(2, "A")}}}}
+	p := newPoller(t, f, Roles{Authored: true}, true)
+	p.poll(interval)
+	p.poll(interval)
+	f.change(func(mrs map[int]*pollMR) { mrs[1].failing = []string{"CONFLICT"} })
+	res, _, counts := p.poll(interval)
+	if fmt.Sprint(counts) != fmt.Sprint(map[string]int{"list": 1, "mr": 1, "checks": 1, "commits": 1}) {
+		t.Errorf("conflict: requests %v, want the merge request and its checks kept apart", counts)
+	}
+	if got := cachedItem(t, res, 1); !slices.Equal(got.Reasons, []string{"conflict"}) || !got.At.Equal(at(30)) {
+		t.Errorf("conflict: reasons = %v at %v, want conflict at %v", got.Reasons, got.At, at(30))
+	}
 }
 
 // A merge request changed between the list and its own read: the
@@ -379,8 +419,8 @@ func TestCacheReadsAgainWhenTheMergeRequestMovedSinceTheList(t *testing.T) {
 	p := newPoller(t, f, Roles{Authored: true}, true)
 	p.poll(interval)
 	p.poll(interval)
-	if _, total, counts := p.poll(interval); total != 2 {
-		t.Fatalf("settled: %d requests, want the list and the merge request: %v", total, counts)
+	if _, total, counts := p.poll(interval); total != 3 {
+		t.Fatalf("settled: %d requests, want the list, the merge request and its merge checks: %v", total, counts)
 	}
 	// The cache keeps the updated_at of the list: the entry it has is for
 	// :03, the list now says :03 too, but the merge request says :50.
@@ -398,10 +438,10 @@ func TestCacheReadsAgainWhenTheMergeRequestMovedSinceTheList(t *testing.T) {
 	t.Cleanup(srv.Close)
 	p.c.BaseURL = srv.URL
 	res, _, counts := p.poll(interval)
-	if fmt.Sprint(counts) != fmt.Sprint(map[string]int{"list": 1, "mr": 2, "approvals": 1, "discussions": 1, "versions": 1}) {
+	if fmt.Sprint(counts) != fmt.Sprint(map[string]int{"list": 1, "mr": 2, "checks": 1, "approvals": 1, "discussions": 1, "versions": 1}) {
 		t.Errorf("moved since the list: requests %v", counts)
 	}
-	if got := item(t, res, 1); !slices.Equal(got.Reasons, []string{"new_comments"}) {
+	if got := cachedItem(t, res, 1); !slices.Equal(got.Reasons, []string{"new_comments"}) {
 		t.Errorf("moved since the list: reasons = %v, want new_comments", got.Reasons)
 	}
 }
@@ -429,7 +469,7 @@ func TestCacheKeepsNothingUntilSettled(t *testing.T) {
 		if total != 5 {
 			t.Errorf("%s: %d requests, want 5: %v", name, total, counts)
 		}
-		if got, want := item(t, res, 1).Waiting(), i >= 1; got != want {
+		if got, want := cachedItem(t, res, 1).Waiting(), i >= 1; got != want {
 			t.Errorf("%s: waiting = %v, want %v", name, got, want)
 		}
 	}
@@ -448,17 +488,17 @@ func TestCacheKeepsNothingUntilSettled(t *testing.T) {
 	// request is 20 minutes old in the cache.
 	f.change(reply(3, 20))
 	res, total, _ := p.poll(short)
-	if total != 1 || !item(t, res, 1).At.Equal(at(10)) {
-		t.Errorf("a change that updated_at does not show: %d requests, at %v, want 1 request and the reply of :10", total, item(t, res, 1).At)
+	if total != 1 || !cachedItem(t, res, 1).At.Equal(at(10)) {
+		t.Errorf("a change that updated_at does not show: %d requests, at %v, want 1 request and the reply of :10", total, cachedItem(t, res, 1).At)
 	}
 	// Read at 90 s, now at 180 s: 20 minutes after the read is 1290 s.
 	res, total, _ = p.poll(maxAge - 90*time.Second - time.Second)
-	if total != 1 || !item(t, res, 1).At.Equal(at(10)) {
-		t.Errorf("one second before 20 minutes: %d requests, at %v, want 1 request and the reply of :10", total, item(t, res, 1).At)
+	if total != 1 || !cachedItem(t, res, 1).At.Equal(at(10)) {
+		t.Errorf("one second before 20 minutes: %d requests, at %v, want 1 request and the reply of :10", total, cachedItem(t, res, 1).At)
 	}
 	res, total, counts := p.poll(time.Second)
-	if total != 5 || !item(t, res, 1).At.Equal(at(20)) {
-		t.Errorf("after 20 minutes: %d requests %v, at %v, want 5 requests and the reply of :20", total, counts, item(t, res, 1).At)
+	if total != 5 || !cachedItem(t, res, 1).At.Equal(at(20)) {
+		t.Errorf("after 20 minutes: %d requests %v, at %v, want 5 requests and the reply of :20", total, counts, cachedItem(t, res, 1).At)
 	}
 	// And kept again: it was read long after its updated_at was first seen.
 	if _, total, counts := p.poll(short); total != 1 {
@@ -490,7 +530,7 @@ func TestCacheDoesNotKeepErrors(t *testing.T) {
 			t.Errorf("%s: warnings = %v, %d items, requests %v, want no warning, 2 items and %v", name, res.Warnings, len(res.Items), counts, want)
 		}
 	}
-	everything := map[string]int{"list": 2, "mr": 2, "approvals": 2, "discussions": 2, "versions": 2}
+	everything := map[string]int{"list": 2, "mr": 2, "checks": 1, "approvals": 2, "discussions": 2, "versions": 2}
 
 	// The first read fails.
 	f.failing(map[string]int{"/merge_requests/1/discussions": 500})
@@ -501,7 +541,7 @@ func TestCacheDoesNotKeepErrors(t *testing.T) {
 	fine("after the first read failed", res, counts, everything)
 	// !2 was read at the first poll, too early; !1 was not read at all.
 	res, _, counts = p.poll(interval)
-	fine("one poll later", res, counts, map[string]int{"list": 2, "mr": 1})
+	fine("one poll later", res, counts, map[string]int{"list": 2, "mr": 1, "checks": 1})
 
 	// The one request of a kept merge request fails.
 	f.failing(map[string]int{"/merge_requests/2": 502})
@@ -516,9 +556,9 @@ func TestCacheDoesNotKeepErrors(t *testing.T) {
 	warned("still failing", res, 2)
 	f.failing(nil)
 	res, _, counts = p.poll(interval)
-	fine("answering again", res, counts, map[string]int{"list": 2, "mr": 1, "approvals": 1, "discussions": 1, "versions": 1})
+	fine("answering again", res, counts, map[string]int{"list": 2, "mr": 1, "checks": 1, "approvals": 1, "discussions": 1, "versions": 1})
 	res, _, counts = p.poll(interval)
-	fine("and kept again", res, counts, map[string]int{"list": 2, "mr": 1})
+	fine("and kept again", res, counts, map[string]int{"list": 2, "mr": 1, "checks": 1})
 }
 
 // The merge requests that left the lists are forgotten, and read in full

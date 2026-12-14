@@ -18,7 +18,7 @@ func newMR(rt *cli.Runtime) *cobra.Command {
 		Use:   "mr",
 		Short: "Read and wait on merge requests",
 	}
-	cmd.AddCommand(newMRGet(rt), newMRWait(rt), newMRDiscussions(rt))
+	cmd.AddCommand(newMRGet(rt), newMRWait(rt), newMRWatch(rt), newMRDiscussions(rt))
 	return cmd
 }
 
@@ -52,10 +52,10 @@ const includeAuthorUsage = "Usernames whose comments count although they look li
 func newPeople(me string, ignore, include []string) mr.People {
 	p := mr.People{Me: me, Ignore: map[string]bool{}, Include: map[string]bool{}}
 	for _, u := range ignore {
-		p.Ignore[strings.TrimPrefix(u, "@")] = true
+		p.Ignore[strings.ToLower(strings.TrimPrefix(u, "@"))] = true
 	}
 	for _, u := range include {
-		p.Include[strings.TrimPrefix(u, "@")] = true
+		p.Include[strings.ToLower(strings.TrimPrefix(u, "@"))] = true
 	}
 	return p
 }
@@ -74,6 +74,13 @@ func newMRGet(rt *cli.Runtime) *cobra.Command {
 		Long: `Print the compact state of a merge request: head commit and when it was
 pushed, merge status, approvals, head pipeline, thread counts, my last
 comment and the last comment by someone else, and a "cursor".
+
+merge_status is GitLab's detailed_merge_status: the first failing check
+only. merge_checks lists every mergeability check not disabled in the
+project ({identifier, status}), blocked_by the identifiers of the failing
+ones (NEED_REBASE, CONFLICT, CI_MUST_PASS, NOT_APPROVED, ...), and
+diverged_commits_count how many commits the source branch is behind the
+target branch.
 
 With --cursor (the "cursor" of an earlier mr get or mr wait), "events"
 lists what happened since, the same events as mr wait, without waiting.
@@ -115,6 +122,7 @@ Prints {ref, url, title, state, ..., cursor, events}.`,
 			if out.Events, err = d.Events(ctx, prev, s); err != nil {
 				return err
 			}
+			out.Cursor = mr.NewCursor(s).KeepChecks(prev).Encode()
 			return rt.Print(out, "events")
 		},
 	}
@@ -160,6 +168,10 @@ state when the command starts. Kinds of events, selected with --on:
   approval  an approval given or withdrawn
   state     merged, closed or reopened
   pipeline  the head pipeline reaching a final status
+  merge_checks
+            the set of failing merge checks changed (NEED_REBASE when the
+            target branch moved, CONFLICT, CI_MUST_PASS, ...): the event
+            has failing, added and cleared
 
 --on defaults to push,comment,thread,approval,state. What I did myself
 (my push, my approval, my resolve) does not end the wait unless
@@ -228,6 +240,7 @@ When --timeout runs out: events [], timed_out true, and mr.cursor is the
 					return false, nil // a push is landing: look again next time
 				}
 				last = s
+				prev = prev.WithChecksOf(s)
 				events, err := d.Events(ctx, prev, s)
 				if err != nil {
 					return false, err
@@ -256,6 +269,7 @@ When --timeout runs out: events [], timed_out true, and mr.cursor is the
 			if last != nil {
 				warnTruncated(rt, last)
 				res.MR = mr.NewView(last, m.people, mr.ViewOptions{MaxBodyChars: maxBody})
+				res.MR.Cursor = mr.NewCursor(last).KeepChecks(prev).Encode()
 			}
 			if timedOut {
 				res = result{MR: res.MR, TimedOut: true}

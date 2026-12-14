@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -24,10 +25,12 @@ import (
 //     after this process first saw its updated_at: what happens later
 //     changes updated_at, what happened earlier was read. Until then the
 //     merge request is read again at each poll.
-//   - The head pipeline, its status and the merge status change without
-//     updated_at: for my own merge requests, where they are reasons, the
-//     merge request itself is read at each poll (one request), and only
-//     its approvals, discussions and versions are kept.
+//   - The head pipeline, its status, the merge status and the merge
+//     checks (the target branch moving: NEED_REBASE, CONFLICT) change
+//     without updated_at: for my own merge requests, where they are
+//     reasons, the merge request itself and its merge checks are read at
+//     each poll (two requests), and only its approvals, discussions and
+//     versions are kept.
 //   - GitLab removes approvals without touching the merge request, and
 //     writes the note that says so later, or not at all: while I am among
 //     the approvers of a merge request I review, its approvals are read at
@@ -134,8 +137,10 @@ func (ca *Cache) Expire() {
 // kind is review or authored.
 func (ca *Cache) snapshot(ctx context.Context, c *gitlab.Client, host string, m gitlab.MergeRequest, kind, me string, now time.Time) (*mr.Snapshot, error) {
 	r := ref.MR{Host: host, Project: projectOf(m), IID: m.IID}
+	// Merge checks only matter on my own merge requests.
+	opts := mr.FetchOptions{NoChecks: kind == "review"}
 	if ca == nil {
-		return mr.Fetch(ctx, c, r)
+		return mr.FetchWith(ctx, c, r, opts)
 	}
 	key := keyOf(host, m)
 	ca.mu.Lock()
@@ -167,7 +172,7 @@ func (ca *Cache) snapshot(ctx context.Context, c *gitlab.Client, host string, m 
 			return s, nil
 		}
 	}
-	s, err := mr.Fetch(ctx, c, r)
+	s, err := mr.FetchWith(ctx, c, r, opts)
 	if err != nil {
 		ca.store(e, nil, now, false)
 		return nil, err
@@ -204,11 +209,14 @@ func refresh(ctx context.Context, c *gitlab.Client, r ref.MR, kept *mr.Snapshot,
 	}
 	s := *kept
 	s.MR = gitlab.MergeRequest{}
-	if err := c.Get(ctx, mr.Base(r), nil, &s.MR); err != nil {
+	if err := c.Get(ctx, mr.Base(r), url.Values{"include_diverged_commits_count": {"true"}}, &s.MR); err != nil {
 		return nil, err
 	}
 	if !s.MR.UpdatedAt.Equal(listed.UpdatedAt) || s.MR.SHA != kept.MR.SHA {
 		return nil, nil
+	}
+	if err := mr.FetchChecks(ctx, c, &s); err != nil {
+		return nil, err
 	}
 	isHead, err := mr.PipelineIsHead(ctx, c, s.MR)
 	if err != nil {

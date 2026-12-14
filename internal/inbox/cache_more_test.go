@@ -110,7 +110,7 @@ func TestCacheTellsProjectsApart(t *testing.T) {
 		if got != want {
 			t.Errorf("poll %d: %d requests, want %d", poll+1, got, want)
 		}
-		if p, q := item(t, res, 1), itemOf(t, res, "g/q!1"); p.Waiting() || !slices.Equal(q.Reasons, []string{"review_requested"}) {
+		if p, q := cachedItem(t, res, 1), itemOf(t, res, "g/q!1"); p.Waiting() || !slices.Equal(q.Reasons, []string{"review_requested"}) {
 			t.Errorf("poll %d: g/p!1 %v, g/q!1 %v, want none and review_requested", poll+1, p.Reasons, q.Reasons)
 		}
 	}
