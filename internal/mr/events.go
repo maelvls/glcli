@@ -47,8 +47,8 @@ type Event struct {
 	// pipeline
 	Pipeline       *PipelineView `json:"pipeline,omitempty"`
 	PreviousStatus string        `json:"previous_status,omitempty"`
-	// merge_checks: the failing merge checks now (an empty list when
-	// none), those that started failing and those that passed since.
+	// merge_checks: the failing merge checks now (pruned from the output
+	// when none), those that started failing and those that passed since.
 	Failing *[]string `json:"failing,omitempty"`
 	Added   []string  `json:"added,omitempty"`
 	Cleared []string  `json:"cleared,omitempty"`
