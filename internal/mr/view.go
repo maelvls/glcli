@@ -22,21 +22,31 @@ type View struct {
 	PushedAt     *time.Time `json:"pushed_at,omitempty"`
 	// MergeStatus is GitLab's detailed_merge_status (mergeable,
 	// not_approved, ci_still_running, discussions_not_resolved, ...).
-	MergeStatus  string        `json:"merge_status,omitempty"`
-	HasConflicts bool          `json:"has_conflicts,omitempty"`
-	AutoMerge    bool          `json:"auto_merge,omitempty"`
-	MergedBy     string        `json:"merged_by,omitempty"`
-	MergedAt     *time.Time    `json:"merged_at,omitempty"`
-	MergeSHA     string        `json:"merge_sha,omitempty"`
-	ClosedBy     string        `json:"closed_by,omitempty"`
-	ClosedAt     *time.Time    `json:"closed_at,omitempty"`
-	Approvals    ApprovalsView `json:"approvals"`
-	Pipeline     *PipelineView `json:"pipeline,omitempty"`
-	Threads      ThreadsView   `json:"threads"`
-	LastByMe     *time.Time    `json:"last_comment_by_me_at,omitempty"`
-	LastByOthers *NoteRef      `json:"last_comment_by_others,omitempty"`
-	Description  string        `json:"description,omitempty"`
-	UpdatedAt    time.Time     `json:"updated_at"`
+	MergeStatus string `json:"merge_status,omitempty"`
+	// MergeChecks are GitLab's mergeability checks, less those disabled in
+	// the project; BlockedBy are the identifiers of the failing ones
+	// (merge_status only names the first). Without GitLab's checks (an
+	// older GitLab), merge_checks holds the failing ones guessed from
+	// merge_status, has_conflicts and diverged_commits_count.
+	MergeChecks []MergeCheck `json:"merge_checks,omitempty"`
+	BlockedBy   []string     `json:"blocked_by,omitempty"`
+	// DivergedCommitsCount is how many commits of the target branch the
+	// source branch lacks (behind by).
+	DivergedCommitsCount *int          `json:"diverged_commits_count,omitempty"`
+	HasConflicts         bool          `json:"has_conflicts,omitempty"`
+	AutoMerge            bool          `json:"auto_merge,omitempty"`
+	MergedBy             string        `json:"merged_by,omitempty"`
+	MergedAt             *time.Time    `json:"merged_at,omitempty"`
+	MergeSHA             string        `json:"merge_sha,omitempty"`
+	ClosedBy             string        `json:"closed_by,omitempty"`
+	ClosedAt             *time.Time    `json:"closed_at,omitempty"`
+	Approvals            ApprovalsView `json:"approvals"`
+	Pipeline             *PipelineView `json:"pipeline,omitempty"`
+	Threads              ThreadsView   `json:"threads"`
+	LastByMe             *time.Time    `json:"last_comment_by_me_at,omitempty"`
+	LastByOthers         *NoteRef      `json:"last_comment_by_others,omitempty"`
+	Description          string        `json:"description,omitempty"`
+	UpdatedAt            time.Time     `json:"updated_at"`
 	// Cursor captures this state: pass it to "mr wait --cursor" (or
 	// "mr get --cursor") to learn what changed since.
 	Cursor string `json:"cursor"`
@@ -86,20 +96,22 @@ type ViewOptions struct {
 func NewView(s *Snapshot, p People, o ViewOptions) View {
 	m := s.MR
 	v := View{
-		Ref:          s.Ref.String(),
-		URL:          m.WebURL,
-		Title:        m.Title,
-		State:        m.State,
-		Draft:        m.Draft,
-		Author:       m.Author.Username,
-		SourceBranch: m.SourceBranch,
-		TargetBranch: m.TargetBranch,
-		HeadSHA:      m.SHA,
-		MergeStatus:  m.DetailedMergeStatus,
-		HasConflicts: m.HasConflicts,
-		AutoMerge:    m.MergeWhenPipelineOK,
-		MergedAt:     m.MergedAt,
-		UpdatedAt:    m.UpdatedAt,
+		Ref:                  s.Ref.String(),
+		URL:                  m.WebURL,
+		Title:                m.Title,
+		State:                m.State,
+		Draft:                m.Draft,
+		Author:               m.Author.Username,
+		SourceBranch:         m.SourceBranch,
+		TargetBranch:         m.TargetBranch,
+		HeadSHA:              m.SHA,
+		MergeStatus:          m.DetailedMergeStatus,
+		MergeChecks:          s.ActiveChecks(),
+		DivergedCommitsCount: m.DivergedCommitsCount,
+		HasConflicts:         m.HasConflicts,
+		AutoMerge:            m.MergeWhenPipelineOK,
+		MergedAt:             m.MergedAt,
+		UpdatedAt:            m.UpdatedAt,
 	}
 	switch m.State {
 	case "merged":
@@ -122,6 +134,7 @@ func NewView(s *Snapshot, p People, o ViewOptions) View {
 		t := s.Versions[0].CreatedAt
 		v.PushedAt = &t
 	}
+	v.BlockedBy, _ = s.Blocked()
 	v.Approvals = ApprovalsView{
 		Required:   s.Approvals.ApprovalsRequired,
 		Left:       s.Approvals.ApprovalsLeft,
