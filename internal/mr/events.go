@@ -47,8 +47,8 @@ type Event struct {
 	// pipeline
 	Pipeline       *PipelineView `json:"pipeline,omitempty"`
 	PreviousStatus string        `json:"previous_status,omitempty"`
-	// merge_checks: the failing merge checks now (an empty list when
-	// none), those that started failing and those that passed since.
+	// merge_checks: the failing merge checks now (pruned from the output
+	// when none), those that started failing and those that passed since.
 	Failing *[]string `json:"failing,omitempty"`
 	Added   []string  `json:"added,omitempty"`
 	Cleared []string  `json:"cleared,omitempty"`
@@ -177,7 +177,7 @@ func (d *Differ) Events(ctx context.Context, prev Cursor, s *Snapshot) ([]Event,
 		}
 		for _, dsc := range s.Discussions {
 			for _, n := range dsc.Notes {
-				if n.ID > prev.MaxNote && n.System && strings.HasPrefix(n.Body, "added ") && strings.Contains(n.Body, "commit") {
+				if n.ID > prev.MaxNote && IsPushNote(n) {
 					e.By, e.Mine = n.Author.Username, n.Author.Username == d.People.Me
 				}
 			}
