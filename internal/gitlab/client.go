@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/maelvls/glcli/internal/config"
@@ -22,29 +23,85 @@ import (
 
 // Client talks to one GitLab instance.
 type Client struct {
+	// Host is the host as it was when the client was made, and is never
+	// written to afterwards. Once Renewer gave another token, requests
+	// carry that one, not Host.Token.
 	Host config.Host
 	HTTP *http.Client
 	// Trace, when set, is called once per request with a one-line summary.
 	Trace func(format string, args ...any)
 	// BaseURL overrides Host.BaseURL(), for tests.
 	BaseURL string
+	// Renewer, when set, is asked for another token when GitLab answers
+	// 401: the request is then made once more with it. The client itself
+	// never renews a token.
+	Renewer Renewer
+
+	mu      sync.Mutex
+	renewed *config.Host // Host with the last token Renewer gave
 }
+
+// A Renewer knows whether the token of a host was replaced since a client
+// read it: glab renews the token of an OAuth login when it expires, and
+// writes the new one to its config. cli.Runtime is one, by reading that
+// config again.
+type Renewer interface {
+	// Generation is read before each request and handed back to Renew
+	// with the answer to it: it tells Renew which requests left before it
+	// last looked for new tokens.
+	Generation() int
+	// Renew is called after GitLab answered 401 to a request made with
+	// the token of rejected. It returns the host with the token to use
+	// instead and true, or false when there is no other token. With
+	// false, it returns an error when it could not look for one, or when
+	// it found one that it must not hand out (ErrLoginChanged): the error
+	// goes to APIError.Renewal. It can be called by several goroutines at
+	// once.
+	Renew(rejected config.Host, generation int) (config.Host, bool, error)
+}
+
+// ErrLoginChanged is in the error of a Renewer that found another token
+// for the host, written for another API address or another user than the
+// rejected one: with it, the client would send a token where it was not
+// meant to go, or go on in the name of someone else.
+var ErrLoginChanged = errors.New("glab's config changed since this command started")
 
 // New returns a client for h.
 func New(h config.Host) *Client {
 	return &Client{Host: h, HTTP: &http.Client{Timeout: 60 * time.Second, CheckRedirect: keepTokenOnHost}}
 }
 
-// keepTokenOnHost drops the token when a redirect leaves the host: Go
-// only strips Authorization and cookies, not PRIVATE-TOKEN.
+// keepTokenOnHost drops the token, whichever header it is in, when a
+// redirect leaves the host or goes from https to http on it. Go only
+// strips Authorization and cookies, not PRIVATE-TOKEN, keeps them for a
+// subdomain and another port, and does not look at the scheme.
+//
+// Once a redirect of the chain has left, the token is not sent again,
+// even back on the host over https: where the request goes next was
+// chosen by where it had gone, not by GitLab. (Go does the same with
+// Authorization after a redirect to another domain; it puts PRIVATE-TOKEN
+// back on each hop, from the first request.)
 func keepTokenOnHost(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
-	if req.URL.Host != via[0].URL.Host {
+	left := leavesHost(via[0].URL, req.URL)
+	for _, hop := range via[1:] {
+		left = left || leavesHost(via[0].URL, hop.URL)
+	}
+	if left {
 		req.Header.Del("PRIVATE-TOKEN")
+		req.Header.Del("Authorization")
 	}
 	return nil
+}
+
+// leavesHost says whether a request first sent to from must go to to
+// without the token: to is another host (or another port), or the same
+// one over http when the token was first sent over https, where it would
+// travel in clear.
+func leavesHost(from, to *url.URL) bool {
+	return to.Host != from.Host || from.Scheme == "https" && to.Scheme != "https"
 }
 
 // APIError is a non-2xx answer from GitLab.
@@ -63,7 +120,20 @@ type APIError struct {
 	TokenSource string
 	// RedirectedTo is the host that answered, when a redirect left the
 	// host of the request: it was not sent the token (see keepTokenOnHost).
+	// When the token was not sent to the host of the request itself (a
+	// redirect from https to http on it), it is that host with the scheme,
+	// such as "http://gitlab.example.com".
 	RedirectedTo string
+	// OAuth says that the token that was sent is the OAuth access token of
+	// a login of glab (config.Host.OAuth), and TokenExpiry when glab's
+	// config says it expires (config.Host.Expiry; zero when it does not).
+	OAuth       bool
+	TokenExpiry time.Time
+	// Renewal is why no other token was tried after a 401, when one was
+	// looked for and the answer was not simply "there is none": the place
+	// tokens come from could not be read again, or (ErrLoginChanged) holds
+	// a token that is not for the same instance and user.
+	Renewal error
 }
 
 func (e *APIError) Error() string {
@@ -122,16 +192,69 @@ func (c *Client) base() string {
 	return c.Host.BaseURL()
 }
 
+// host is the host with the token to send now: the last one Renewer gave,
+// or else the one the client was made with.
+func (c *Client) host() config.Host {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.renewed != nil {
+		return *c.renewed
+	}
+	return c.Host
+}
+
+// do sends GET path. See request for what happens on a 401.
 func (c *Client) do(ctx context.Context, path string, q url.Values) (*http.Response, error) {
 	u := c.base() + "/api/v4/" + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
-	return c.send(ctx, http.MethodGet, u, path, nil)
+	return c.request(ctx, http.MethodGet, u, path, nil)
 }
 
-// send makes the request; path names it in errors and traces.
-func (c *Client) send(ctx context.Context, method, u, path string, body []byte) (*http.Response, error) {
+// request makes the request; path names it in errors and traces. When
+// GitLab answers 401 and Renewer has another token for the host, it sends
+// the request once more with that token, and the requests that follow use
+// it too: a command that waits for hours goes on after glab renewed the
+// token it started with.
+func (c *Client) request(ctx context.Context, method, u, path string, body []byte) (*http.Response, error) {
+	// The generation is read before the host: a token renewed after the
+	// generation was read is then seen by Renew as newer than the request.
+	generation := 0
+	if c.Renewer != nil {
+		generation = c.Renewer.Generation()
+	}
+	h := c.host()
+	resp, err := c.send(ctx, h, method, u, path, body)
+	var apiErr *APIError
+	// A 401 from where the token was not sent says nothing about the token.
+	if c.Renewer == nil || !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized || apiErr.RedirectedTo != "" {
+		return resp, err
+	}
+	other, ok, why := c.Renewer.Renew(h, generation)
+	if !ok || other.Token == h.Token {
+		apiErr.Renewal = why
+		return nil, err
+	}
+	// The same host, with the other token and what goes with it, unless
+	// another request installed a token since this one read it: that one
+	// came from a later Renew, and is not overwritten with this one.
+	c.mu.Lock()
+	if c.renewed != nil && c.renewed.Token != h.Token {
+		h = *c.renewed
+	} else {
+		h.Token, h.OAuth, h.Expiry = other.Token, other.OAuth, other.Expiry
+		c.renewed = &h
+	}
+	c.mu.Unlock()
+	if c.Trace != nil {
+		c.Trace("%s %s %s: the token was rejected and there is another one for this host: trying again with it", method, h.Name, path)
+	}
+	return c.send(ctx, h, method, u, path, body)
+}
+
+// send makes the request once, with the token of h.
+func (c *Client) send(ctx context.Context, h config.Host, method, u, path string, body []byte) (*http.Response, error) {
 	var r io.Reader
 	if body != nil {
 		r = bytes.NewReader(body)
@@ -140,7 +263,7 @@ func (c *Client) send(ctx context.Context, method, u, path string, body []byte) 
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("PRIVATE-TOKEN", c.Host.Token)
+	authorize(req, h)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "glcli")
 	if body != nil {
@@ -153,7 +276,7 @@ func (c *Client) send(ctx context.Context, method, u, path string, body []byte) 
 		if resp != nil {
 			status = "HTTP " + strconv.Itoa(resp.StatusCode)
 		}
-		c.Trace("%s %s %s: %s, %s", method, c.Host.Name, path, time.Since(start).Round(time.Millisecond), status)
+		c.Trace("%s %s %s: %s, %s", method, h.Name, path, time.Since(start).Round(time.Millisecond), status)
 	}
 	if err != nil {
 		return nil, err
@@ -161,13 +284,32 @@ func (c *Client) send(ctx context.Context, method, u, path string, body []byte) 
 	if resp.StatusCode/100 != 2 {
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		apiErr := &APIError{Host: c.Host.Name, TokenSource: c.Host.TokenSource, Method: method, Path: path, Status: resp.StatusCode, Message: errorMessage(b)}
-		if final := resp.Request.URL.Host; final != req.URL.Host {
-			apiErr.RedirectedTo = final
+		apiErr := &APIError{Host: h.Name, TokenSource: h.TokenSource, OAuth: h.OAuth, TokenExpiry: h.Expiry, Method: method, Path: path, Status: resp.StatusCode, Message: errorMessage(b)}
+		// On the host of the request, the request that was answered tells
+		// whether the token went with it: not after a redirect to http,
+		// nor after a chain of redirects that came back to the host after
+		// leaving it (see keepTokenOnHost).
+		if final := resp.Request; final.URL.Host != req.URL.Host {
+			apiErr.RedirectedTo = final.URL.Host
+		} else if h.Token != "" && final.Header.Get("PRIVATE-TOKEN") == "" && final.Header.Get("Authorization") == "" {
+			apiErr.RedirectedTo = final.URL.Scheme + "://" + final.URL.Host
 		}
 		return nil, apiErr
 	}
 	return resp, nil
+}
+
+// authorize puts the token of h in the header GitLab reads it from: an
+// OAuth 2.0 access token (a host glab logged in to with OAuth) goes in
+// "Authorization: Bearer", since GitLab looks for a personal, project or
+// group access token in PRIVATE-TOKEN and answers 401 to anything else
+// there. Every other token goes in PRIVATE-TOKEN, as it always did.
+func authorize(req *http.Request, h config.Host) {
+	if h.OAuth {
+		req.Header.Set("Authorization", "Bearer "+h.Token)
+		return
+	}
+	req.Header.Set("PRIVATE-TOKEN", h.Token)
 }
 
 // GraphQLError is an answer of the GraphQL API with errors: a field this
@@ -184,7 +326,7 @@ func (c *Client) GraphQL(ctx context.Context, query string, vars map[string]any,
 	if err != nil {
 		return err
 	}
-	resp, err := c.send(ctx, http.MethodPost, c.base()+"/api/graphql", "graphql", body)
+	resp, err := c.request(ctx, http.MethodPost, c.base()+"/api/graphql", "graphql", body)
 	if err != nil {
 		return err
 	}

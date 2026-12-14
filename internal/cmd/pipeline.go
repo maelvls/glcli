@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,6 +86,13 @@ type pipelineTarget struct {
 	// unchecked is how many pipelines could not be checked for sha, when
 	// id is 0.
 	unchecked int
+	// fork is the pipeline id as the merge request reports it, when it
+	// runs in the fork the merge request comes from: project is then the
+	// numeric ID of the fork (see pipeline.Found).
+	fork *pipeline.Summary
+	// forkHead is true when the head pipeline of the merge request runs
+	// in the fork.
+	forkHead bool
 }
 
 func openPipeline(rt *cli.Runtime, arg string) (*pipelineTarget, error) {
@@ -120,18 +128,59 @@ func (t *pipelineTarget) resolve(ctx context.Context, sha string) error {
 		return err
 	}
 	t.id, t.sha, t.head, t.unconfirmed, t.unchecked = found.ID, found.SHA, found.Head, found.Unconfirmed, found.Unchecked
+	t.forkHead = found.ForkHead
+	// Each pipeline has its own project: the head pipeline may be in the
+	// fork while the pipeline of an older commit ran in the parent project.
+	t.project, t.fork = t.mr.Project, found.Fork
+	if t.fork != nil {
+		t.project = found.ForkProject
+	}
 	return nil
+}
+
+// collect reports on the pipeline. A pipeline that runs in a fork the
+// token cannot read (HTTP 403 or 404) is not an error: the report is then
+// what the merge request says of it, with a warning.
+func (t *pipelineTarget) collect(ctx context.Context, o pipeline.Options) (*pipeline.Report, error) {
+	o.Fork = t.fork != nil
+	r, err := pipeline.Collect(ctx, t.client, t.project, t.id, o)
+	if t.fork != nil && pipeline.Denied(err) {
+		// GitLab refuses the pipeline itself. When it shows the pipeline
+		// and refuses its jobs or its trigger jobs, Collect reports on
+		// what it could read (Options.Fork).
+		return pipeline.FromMR(*t.fork, err), nil
+	}
+	return r, err
+}
+
+// unreadableSince reports whether r has an unreadable pipeline that the
+// report last does not have: one that appeared since, of which r may lack
+// its own downstream pipelines.
+func unreadableSince(r, last *pipeline.Report) bool {
+	seen := map[int]bool{last.Pipeline.ID: true}
+	for _, s := range last.Downstream {
+		seen[s.ID] = true
+	}
+	if r.Pipeline.Unreadable && !seen[r.Pipeline.ID] {
+		return true
+	}
+	return slices.ContainsFunc(r.Downstream, func(s pipeline.Summary) bool { return s.Unreadable && !seen[s.ID] })
 }
 
 // noPipelineHint says why the commit has no pipeline, as far as can be
 // told. A --sha that is not the head gets no pipeline later: either none
 // ran on it, or it was not found.
 func (t *pipelineTarget) noPipelineHint() string {
+	// The list of a merge request's pipelines is what was looked through.
+	fork := ""
+	if t.forkHead {
+		fork = " The head pipeline of this merge request runs in another project, the fork it comes from: GitLab does not list the pipelines of a fork that this token cannot read, so one may have run on this commit all the same."
+	}
 	switch {
 	case t.sha != t.head && t.unchecked > 0:
-		return fmt.Sprintf("No pipeline was found for %s, which is not the head commit (%s) of this merge request. Of its 20 most recent pipelines, %d could not be checked (their merge commit cannot be read, HTTP 404) and the others ran on other commits: check that it is a commit of this merge request. Older pipelines are not looked at.", t.sha, t.head, t.unchecked)
+		return fmt.Sprintf("No pipeline was found for %s, which is not the head commit (%s) of this merge request. Of its 20 most recent pipelines, %d could not be checked (their merge commit cannot be read, HTTP 404) and the others ran on other commits: check that it is a commit of this merge request. Older pipelines are not looked at.", t.sha, t.head, t.unchecked) + fork
 	case t.sha != t.head:
-		return fmt.Sprintf("None of the 20 most recent pipelines of this merge request ran on %s, which is not its head commit (%s): check that it is a commit of this merge request. Older pipelines are not looked at.", t.sha, t.head)
+		return fmt.Sprintf("None of the 20 most recent pipelines of this merge request ran on %s, which is not its head commit (%s): check that it is a commit of this merge request. Older pipelines are not looked at.", t.sha, t.head) + fork
 	}
 	return "The likely causes: " + noPipelineCauses + "."
 }
@@ -177,12 +226,20 @@ with the end of their log.
 
 The argument is a pipeline URL, or a merge request (its URL,
 group/project!123 or !123): then the pipeline of its head commit, or of
---sha.
+--sha. For a merge request opened from a fork, that pipeline is read from
+the fork, where it runs.
 
 Prints {pipeline, downstream, failed_jobs, running, allowed_failures}.
 "running" is true while any pipeline of the tree has not finished. While
 the commit of a merge request has no pipeline yet, it prints {sha,
-running: true, failed_jobs: []} without "pipeline".`,
+running: true, failed_jobs: []} without "pipeline".
+
+A pipeline that the token cannot read (HTTP 403 or 404) is still printed,
+with "unreadable": true: a downstream pipeline, with the status its
+trigger job reports, and the pipeline of a merge request opened from a
+fork, which runs in the fork, with the status the merge request reports.
+"warnings" then says what is missing: its failed jobs, its own downstream
+pipelines, or both.`,
 		Example: `  glcli pipeline get !123
   glcli pipeline get https://gitlab.com/group/project/-/pipelines/456 --log-lines 100`,
 		Args: cobra.ExactArgs(1),
@@ -209,7 +266,7 @@ running: true, failed_jobs: []} without "pipeline".`,
 				}
 				return rt.Print(pipelineResult{Report: &pipeline.Report{Running: true}, SHA: t.sha}, "failed_jobs")
 			}
-			r, err := pipeline.Collect(ctx, t.client, t.project, t.id, f.options())
+			r, err := t.collect(ctx, f.options())
 			if err != nil {
 				return err
 			}
@@ -232,6 +289,14 @@ func newPipelineWait(rt *cli.Runtime) *cobra.Command {
 		Long: `Wait until a pipeline and its downstream pipelines have all finished
 (success, failed, canceled, skipped, or manual: waiting for someone to
 start a job), then print what "pipeline get" prints.
+
+Two exceptions, each told in "warnings" and marked "unreadable": true.
+The downstream pipelines of a downstream pipeline that the token cannot
+read are not seen, so not waited for. And when the pipeline of a merge
+request runs in a fork that the token cannot read, the wait goes by the
+status the merge request reports for that pipeline alone, not by its
+downstream pipelines. A pipeline that could be read earlier in the same
+wait and is refused later (HTTP 403 or 404) is an error: exit 1.
 
 For a merge request, it waits for the pipeline of --sha, or of the head
 commit, following the head when someone pushes during the wait; right
@@ -273,9 +338,13 @@ pipeline), 1 on error, 130 when interrupted.`,
 			if err != nil {
 				return err
 			}
+			// What GitLab showed of a pipeline during this wait and refuses
+			// later is an error: see pipeline.Memory.
+			whole := f.options()
+			whole.Memory = pipeline.NewMemory()
 			// While the pipelines run, a poll reads their statuses and no
 			// jobs: the failed jobs and their logs are read once, at the end.
-			statusOnly := f.options()
+			statusOnly := whole
 			statusOnly.StatusOnly = true
 			var (
 				// last is the latest report of the pipeline lastID: nil
@@ -357,7 +426,7 @@ pipeline), 1 on error, 130 when interrupted.`,
 					// The report of another pipeline says nothing of this one.
 					last, lastID, lastSHA = nil, t.id, t.sha
 				}
-				r, err := pipeline.Collect(ctx, t.client, t.project, t.id, statusOnly)
+				r, err := t.collect(ctx, statusOnly)
 				if err != nil {
 					return false, err
 				}
@@ -365,7 +434,7 @@ pipeline), 1 on error, 130 when interrupted.`,
 				if r.Running {
 					return false, nil
 				}
-				if r, err = pipeline.Collect(ctx, t.client, t.project, t.id, f.options()); err != nil {
+				if r, err = t.collect(ctx, whole); err != nil {
 					return false, err
 				}
 				last = r
@@ -396,12 +465,24 @@ pipeline), 1 on error, 130 when interrupted.`,
 			}
 			if timedOut {
 				// The current state, with the jobs that have failed so far.
-				r, err := pipeline.Collect(ctx, t.client, t.project, t.id, f.options())
+				r, err := t.collect(ctx, whole)
 				if ctx.Err() != nil {
 					// Interrupted: exit 130, as during the polls.
 					return ctx.Err()
 				}
 				switch {
+				case err == nil && !r.Running && last != nil && last.Running && unreadableSince(r, last):
+					// The polls read the whole tree, and it was running. This
+					// read lacks part of it (a pipeline that appeared since,
+					// and cannot be read): it cannot tell that the tree has
+					// finished, so the result stays what the last poll saw,
+					// timed out. A pipeline the polls saw whose failed jobs
+					// alone are refused (the polls do not ask for jobs) does
+					// not hide any of the tree: that read is the result.
+					for _, warning := range r.Warnings {
+						rt.Warnf("%s", warning)
+					}
+					rt.Hintf("The pipeline was still running at the last poll, and part of it could not be read when the wait ended after %s (--timeout): run the same command again.", w.timeout)
 				case err == nil:
 					// It may have finished just now. Unless the merge
 					// request could not be read at the last poll: it may
@@ -416,6 +497,9 @@ pipeline), 1 on error, 130 when interrupted.`,
 				case last == nil:
 					// GitLab named this pipeline and never let it be read.
 					last = &pipeline.Report{Pipeline: pipeline.Summary{ID: t.id, Project: t.project}, Running: true}
+					if t.fork != nil {
+						last.Pipeline = *t.fork
+					}
 					rt.Warnf("pipeline %d could not be read: %v", t.id, err)
 				default:
 					// What the last poll saw, without the jobs: it must
