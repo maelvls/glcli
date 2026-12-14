@@ -238,6 +238,62 @@ func stripFragment(u string) string {
 	return u
 }
 
+// shortSHA is how GitLab names a commit in a push note (Commit#short_id).
+func shortSHA(sha string) string {
+	if len(sha) < 8 {
+		return ""
+	}
+	return sha[:8]
+}
+
+// namesVersion reports whether the push note n lists the head commit of
+// some version.
+func namesVersion(n gitlab.Note, versions []gitlab.Version) bool {
+	for _, v := range versions {
+		if h := shortSHA(v.HeadCommitSHA); h != "" && strings.Contains(n.Body, h) {
+			return true
+		}
+	}
+	return false
+}
+
+// pushNoteIsOf reports whether the push note n lists the head commit of
+// versions[i], written after it, and is not that of a newer version with
+// the same head that came before n (a push back to that commit).
+func pushNoteIsOf(n gitlab.Note, versions []gitlab.Version, i int) bool {
+	v := versions[i]
+	h := shortSHA(v.HeadCommitSHA)
+	if h == "" || !strings.Contains(n.Body, h) || n.CreatedAt.Before(v.CreatedAt) {
+		return false
+	}
+	for j := 0; j < i; j++ {
+		if versions[j].HeadCommitSHA == v.HeadCommitSHA && !versions[j].CreatedAt.After(n.CreatedAt) {
+			return false
+		}
+	}
+	return true
+}
+
+// pushInWindow returns the newest of my push notes that name no version
+// and fall between from and to (zero: no end), or zero when there is none
+// or when a push note of someone else falls there too: the window then
+// holds two pushes, and which version is whose is not known.
+func pushInWindow(mine []gitlab.Note, others []time.Time, versions []gitlab.Version, from, to time.Time) time.Time {
+	in := func(t time.Time) bool { return !t.Before(from) && (to.IsZero() || t.Before(to)) }
+	for _, t := range others {
+		if in(t) {
+			return time.Time{}
+		}
+	}
+	var last time.Time
+	for _, n := range mine {
+		if in(n.CreatedAt) && !namesVersion(n, versions) {
+			last = later(last, n.CreatedAt)
+		}
+	}
+	return last
+}
+
 // activity is what I and others did on a merge request, from its notes.
 type activity struct {
 	// myReview is my last review action: a comment or a review note
@@ -267,13 +323,19 @@ func analyse(s *mr.Snapshot, p mr.People) activity {
 	var a activity
 	me := p.Me
 	var myPushes []time.Time
+	var myPushNotes []gitlab.Note
+	var otherPushes []time.Time
 	for _, d := range s.Discussions {
 		for _, n := range d.Notes {
+			if n.Author.Username != me && mr.IsPushNote(n) {
+				otherPushes = append(otherPushes, n.CreatedAt)
+			}
 			if n.Author.Username == me && (!n.System || isReviewNote(n)) {
 				a.myReview = later(a.myReview, n.CreatedAt)
 			}
 			if n.Author.Username == me && mr.IsPushNote(n) {
 				myPushes = append(myPushes, n.CreatedAt)
+				myPushNotes = append(myPushNotes, n)
 			}
 			if n.System && strings.HasPrefix(n.Body, "approved this merge request") {
 				a.approvedAt = later(a.approvedAt, n.CreatedAt)
@@ -293,15 +355,34 @@ func analyse(s *mr.Snapshot, p mr.People) activity {
 	// (MergeRequests::RefreshService): a version is mine when a push note
 	// of mine falls between it and the next one. A push whose note is
 	// missing counts as someone else's.
+	//
+	// The note is written after the version, so when someone else pushed
+	// right after me, my note can come after their version. A note that
+	// lists the head commit of a version (GitLab lists the new commits by
+	// their short SHA) is that version's, wherever it falls; one that
+	// names no version is only mine when no push note of someone else
+	// shares its window.
 	foreign := false
 	a.mine = make([]bool, len(s.Versions))
 	for i := len(s.Versions) - 1; i >= 0; i-- {
 		v := s.Versions[i]
+		var next time.Time // when the next version came, zero for the newest
+		if i > 0 {
+			next = s.Versions[i-1].CreatedAt
+		}
 		var mine time.Time
-		for _, t := range myPushes {
-			if !t.Before(v.CreatedAt) && (i == 0 || t.Before(s.Versions[i-1].CreatedAt)) {
-				mine = later(mine, t)
+		for _, n := range myPushNotes {
+			if pushNoteIsOf(n, s.Versions, i) {
+				mine = later(mine, n.CreatedAt)
 			}
+		}
+		if !mine.IsZero() && !next.IsZero() && !mine.Before(next) {
+			// Named by SHA, written after the next version: what I know
+			// stops before it.
+			mine = next.Add(-time.Nanosecond)
+		}
+		if mine.IsZero() {
+			mine = pushInWindow(myPushNotes, otherPushes, s.Versions, v.CreatedAt, next)
 		}
 		a.mine[i] = !mine.IsZero()
 		if mine.IsZero() {
