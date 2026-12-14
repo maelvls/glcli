@@ -27,6 +27,7 @@ func TestBlockers(t *testing.T) {
 		{"semi-linear and behind", blocked("rebase_merge", 1, false, "mergeable"), []string{"behind_ff"}},
 		{"merge commit and behind", blocked("merge", 3, false, "mergeable"), nil},
 		{"ff, up to date", blocked("ff", 0, false, "mergeable"), nil},
+		{"ff with automatic rebase", func() *Snapshot { s := blocked("ff", 3, false, "mergeable"); s.AutoRebase = true; return s }(), nil},
 		{"unknown merge method", blocked("", 3, false, "mergeable"), nil},
 		{"conflict", blocked("merge", 3, true, "conflict"), []string{"conflict"}},
 		{"everything", blocked("ff", 2, true, "need_rebase"), []string{"behind_ff", "conflict"}},

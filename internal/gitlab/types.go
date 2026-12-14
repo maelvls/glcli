@@ -143,7 +143,9 @@ type Commit struct {
 	Title      string    `json:"title"`
 	AuthorName string    `json:"author_name"`
 	CreatedAt  time.Time `json:"created_at"`
-	WebURL     string    `json:"web_url"`
+	// CommittedDate is when the commit was last written (rebased, picked).
+	CommittedDate time.Time `json:"committed_date"`
+	WebURL        string    `json:"web_url"`
 }
 
 // Pipeline is GET /projects/:id/pipelines/:pid.

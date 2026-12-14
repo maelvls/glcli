@@ -136,9 +136,16 @@ func Collect(ctx context.Context, c *gitlab.Client, o Options) (*Result, error) 
 			}
 			if x.kind == "review" {
 				items[i] = reviewItem(s, o.People)
-			} else {
-				items[i] = authoredItem(s, o.People)
+				return
 			}
+			var behind time.Time
+			if len(s.Blockers()) > 0 {
+				if behind, err = mr.BehindSince(ctx, c, s); err != nil {
+					errs[i] = err
+					return
+				}
+			}
+			items[i] = authoredItem(s, o.People, behind)
 		}()
 	}
 	wg.Wait()
@@ -286,7 +293,10 @@ func reviewItem(s *mr.Snapshot, p mr.People) Item {
 	return it
 }
 
-func authoredItem(s *mr.Snapshot, p mr.People) Item {
+// authoredItem lists the reasons my merge request waits on me.
+// behindSince is when it fell behind its target branch (see
+// mr.BehindSince), zero if not or unknown.
+func authoredItem(s *mr.Snapshot, p mr.People, behindSince time.Time) Item {
 	it := base(s, "authored", p)
 	a := analyse(s, p)
 	it.myLast = a.myLast
@@ -297,16 +307,17 @@ func authoredItem(s *mr.Snapshot, p mr.People) Item {
 		it.add("pipeline_failed", hp.UpdatedAt)
 	}
 	if b := s.Blockers(); len(b) > 0 {
-		// GitLab gives no time for the target branch moving: it does not
-		// move "at", and is printed once by inbox watch as a new reason.
+		// Since when: the target branch moving (the oldest commit the
+		// merge request lacks) or my last push, which may have brought
+		// the conflict.
 		it.Blockers = b
-		if len(it.Reasons) == 0 {
-			it.add("needs_rebase", it.At)
-		} else {
-			it.Reasons = append(it.Reasons, "needs_rebase")
+		at := later(behindSince, a.pushedAt)
+		if at.IsZero() {
+			at = s.MR.UpdatedAt
 		}
+		it.add("needs_rebase", at)
 	}
-	if s.MR.DetailedMergeStatus == "mergeable" && !s.MR.Draft {
+	if s.MR.DetailedMergeStatus == "mergeable" && !s.MR.Draft && len(it.Blockers) == 0 {
 		// When it became mergeable: the last approval or the head
 		// pipeline finishing, not updated_at, which any edit bumps.
 		at := a.approvedAt

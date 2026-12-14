@@ -245,7 +245,20 @@ func loadLegacyMRState(name string, on []string, includeMine bool, ignore []stri
 	if err != nil {
 		return false, nil
 	}
-	return state.Load(path, st)
+	ok, err := state.Load(path, st)
+	if !ok || err != nil {
+		return ok, err
+	}
+	// That watch did not print merge_checks: a cursor it saved with
+	// blockers (a newer glcli, with that --on given explicitly) would hide
+	// those that block now.
+	c, err := mr.DecodeCursor(st.Cursor)
+	if err != nil {
+		return false, err
+	}
+	c.Blockers = nil
+	st.Cursor = c.Encode()
+	return true, nil
 }
 
 func newMRWatch(rt *cli.Runtime) *cobra.Command {
@@ -276,10 +289,11 @@ per event, the events of mr wait (see "glcli mr wait --help"):
             the merge request becoming unmergeable for a reason only its
             author can fix, the reasons changing, or clearing again
             ("blocked": false): "why" lists behind_ff (the target branch
-            moved on a fast-forward or semi-linear project), conflict,
-            need_rebase; with merge_method, behind (commits of the target
-            the source lacks) and status (detailed_merge_status, which
-            shows only the first failing check)
+            moved on a fast-forward or semi-linear project without
+            automatic rebase), conflict, need_rebase; with merge_method,
+            behind (commits of the target the source lacks) and status
+            (detailed_merge_status, which shows only the first failing
+            check)
 
 --on selects them (default push,comment,thread,approval,state,
 merge_checks, with merge_checks only on my own merge requests); my own

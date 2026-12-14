@@ -170,12 +170,17 @@ func TestMRWatchReadsLegacyStateFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.Save(path, mrWatchState{Ref: st.Ref, Cursor: "abc"}); err != nil {
+	saved := mr.Cursor{SHA: "h1", State: "opened", Blockers: []string{"behind_ff"}}
+	if err := state.Save(path, mrWatchState{Ref: st.Ref, Cursor: saved.Encode()}); err != nil {
 		t.Fatal(err)
 	}
 	var got mrWatchState
-	if ok, err := loadLegacyMRState(st.Ref, []string{"merge_checks", "state", "push", "comment", "thread", "approval"}, false, nil, &got); !ok || err != nil || got.Cursor != "abc" {
+	if ok, err := loadLegacyMRState(st.Ref, []string{"merge_checks", "state", "push", "comment", "thread", "approval"}, false, nil, &got); !ok || err != nil {
 		t.Fatalf("legacy file: %v %v %+v", ok, err, got)
+	}
+	// The blockers it saved were never printed by that watch.
+	if c, err := mr.DecodeCursor(got.Cursor); err != nil || c.SHA != "h1" || c.Blockers != nil {
+		t.Fatalf("cursor %+v, %v", c, err)
 	}
 	if ok, _ := loadLegacyMRState(st.Ref, []string{"push", "comment", "thread", "approval", "state"}, false, nil, &got); ok {
 		t.Error("without merge_checks, there is no older file to read")

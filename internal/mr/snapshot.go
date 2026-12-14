@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/maelvls/glcli/internal/gitlab"
 	"github.com/maelvls/glcli/internal/ref"
@@ -36,6 +37,9 @@ type Snapshot struct {
 	// MergeMethod is the project's merge method (merge, rebase_merge,
 	// ff), "" when it could not be read.
 	MergeMethod string
+	// AutoRebase is true when the project rebases a merge request behind
+	// its target at merge time (automatic_rebase_enabled).
+	AutoRebase bool
 }
 
 // ID identifies the merge request across projects: "project_id!iid".
@@ -73,45 +77,51 @@ func Fetch(ctx context.Context, c *gitlab.Client, r ref.MR) (*Snapshot, error) {
 		return nil, err
 	}
 	s.PipelineIsHead = isHead
-	if s.MergeMethod, err = MergeMethod(ctx, c, s.MR.ProjectID); err != nil {
+	ps, err := projectSettings(ctx, c, s.MR.ProjectID)
+	if err != nil {
 		return nil, err
 	}
+	s.MergeMethod, s.AutoRebase = ps.MergeMethod, ps.AutoRebase
 	return s, nil
 }
 
-// mergeMethods caches the merge method of each project: it hardly ever
-// changes, and every look at a merge request needs it.
-var mergeMethods sync.Map
+// settings caches the merge settings of each project: they hardly ever
+// change, and every look at a merge request needs them.
+var settings sync.Map
 
-// MergeMethod returns the merge method of a project (merge, rebase_merge,
-// ff). A project that cannot be read gives "" (and is asked again next
-// time); a transient error, a rejected token or a cancelled context is
-// returned, so that such a look does not drop behind_ff and read as the
-// blockers clearing.
-func MergeMethod(ctx context.Context, c *gitlab.Client, projectID int) (string, error) {
+// mergeSettings are the settings of a project that say whether a merge
+// request behind its target can be merged.
+type mergeSettings struct {
+	MergeMethod string `json:"merge_method"`
+	AutoRebase  bool   `json:"automatic_rebase_enabled"`
+}
+
+// projectSettings returns the merge settings of a project. A project that
+// cannot be read gives none (and is asked again next time); a transient
+// error, a rejected token or a cancelled context is returned, so that
+// such a look does not drop behind_ff and read as the blockers clearing.
+func projectSettings(ctx context.Context, c *gitlab.Client, projectID int) (mergeSettings, error) {
 	key := c.Host.Name + "/" + strconv.Itoa(projectID)
-	if m, ok := mergeMethods.Load(key); ok {
-		return m.(string), nil
+	if m, ok := settings.Load(key); ok {
+		return m.(mergeSettings), nil
 	}
-	var p struct {
-		MergeMethod string `json:"merge_method"`
-	}
+	var p mergeSettings
 	if err := c.Get(ctx, "projects/"+strconv.Itoa(projectID), nil, &p); err != nil {
 		if gitlab.IsTransient(err) || gitlab.IsStatus(err, http.StatusUnauthorized) || ctx.Err() != nil {
-			return "", err
+			return mergeSettings{}, err
 		}
-		return "", nil
+		return mergeSettings{}, nil
 	}
-	mergeMethods.Store(key, p.MergeMethod)
-	return p.MergeMethod, nil
+	settings.Store(key, p)
+	return p, nil
 }
 
 // Blockers are the merge checks that fail for a reason only the author
 // can fix, in this order:
 //
 //	behind_ff    the target branch moved and the project only merges
-//	             fast-forward (ff, rebase_merge): "Fast forward merge is not
-//	             possible. Please rebase."
+//	             fast-forward (ff, rebase_merge) without automatic rebase:
+//	             "Fast forward merge is not possible. Please rebase."
 //	conflict     the changes conflict with the target branch
 //	need_rebase  GitLab's detailed_merge_status says so (only without
 //	             behind_ff, which says the same)
@@ -127,7 +137,7 @@ func (s *Snapshot) Blockers() []string {
 		return nil
 	}
 	var out []string
-	behind := (s.MergeMethod == "ff" || s.MergeMethod == "rebase_merge") && m.DivergedCommitsCount != nil && *m.DivergedCommitsCount > 0
+	behind := (s.MergeMethod == "ff" || s.MergeMethod == "rebase_merge") && !s.AutoRebase && m.DivergedCommitsCount != nil && *m.DivergedCommitsCount > 0
 	if behind {
 		out = append(out, "behind_ff")
 	}
@@ -138,6 +148,40 @@ func (s *Snapshot) Blockers() []string {
 		out = append(out, "need_rebase")
 	}
 	return out
+}
+
+// behindSince caches BehindSince: the oldest commit the merge request
+// lacks stays the same while it stays behind.
+var behindSince sync.Map
+
+// BehindSince is about when the merge request fell behind its target
+// branch: when the oldest commit of the target that it lacks was
+// committed. Zero when it is not behind, or that cannot be told.
+func BehindSince(ctx context.Context, c *gitlab.Client, s *Snapshot) (time.Time, error) {
+	n := s.MR.DivergedCommitsCount
+	if n == nil || *n <= 0 || len(s.Versions) == 0 || s.Versions[0].BaseCommitSHA == "" {
+		return time.Time{}, nil
+	}
+	base := s.Versions[0].BaseCommitSHA
+	key := c.Host.Name + "/" + strconv.Itoa(s.MR.ProjectID) + "/" + base + "/" + strconv.Itoa(*n)
+	if t, ok := behindSince.Load(key); ok {
+		return t.(time.Time), nil
+	}
+	// Newest first: page n of one commit each is the oldest.
+	var commits []gitlab.Commit
+	q := url.Values{"ref_name": {base + ".." + s.MR.TargetBranch}, "per_page": {"1"}, "page": {strconv.Itoa(*n)}}
+	if err := c.Get(ctx, "projects/"+strconv.Itoa(s.MR.ProjectID)+"/repository/commits", q, &commits); err != nil {
+		if gitlab.IsTransient(err) || ctx.Err() != nil {
+			return time.Time{}, err
+		}
+		return time.Time{}, nil
+	}
+	var t time.Time
+	if len(commits) > 0 {
+		t = commits[0].CommittedDate
+	}
+	behindSince.Store(key, t)
+	return t, nil
 }
 
 // mergeParents caches the parents of merged-results commits, which never

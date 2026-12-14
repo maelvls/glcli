@@ -161,10 +161,11 @@ state when the command starts. Kinds of events, selected with --on:
             the merge request becoming unmergeable for a reason only its
             author can fix, the reasons changing, or clearing again
             ("blocked": false): "why" lists behind_ff (the target branch
-            moved on a fast-forward or semi-linear project), conflict,
-            need_rebase; with merge_method, behind (commits of the target
-            the source lacks) and status (detailed_merge_status, which
-            shows only the first failing check)
+            moved on a fast-forward or semi-linear project without
+            automatic rebase), conflict, need_rebase; with merge_method,
+            behind (commits of the target the source lacks) and status
+            (detailed_merge_status, which shows only the first failing
+            check)
 
 --on defaults to push,comment,thread,approval,state,merge_checks, with
 merge_checks only on my own merge requests (name it in --on to get it on

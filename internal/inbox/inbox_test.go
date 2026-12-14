@@ -61,37 +61,47 @@ func TestAuthoredReasons(t *testing.T) {
 	s := snap("me", note(1, "me", 1, "added 1 commit", true), note(2, "alice", 3, "looks wrong", false))
 	s.MR.HeadPipeline = &gitlab.PipelineRef{Status: "failed", SHA: "h", UpdatedAt: at(4)}
 	s.PipelineIsHead = true
-	got := authoredItem(s, me)
+	got := authoredItem(s, me, time.Time{})
 	if !slices.Equal(got.Reasons, []string{"new_comments", "pipeline_failed"}) || !got.At.Equal(at(4)) {
 		t.Errorf("reasons = %v at %v", got.Reasons, got.At)
 	}
 	s = snap("me", note(2, "alice", 3, "looks wrong", false), note(4, "me", 5, "fixed", false))
 	s.MR.DetailedMergeStatus = "mergeable"
-	if got := authoredItem(s, me); !slices.Equal(got.Reasons, []string{"ready_to_merge"}) {
+	if got := authoredItem(s, me, time.Time{}); !slices.Equal(got.Reasons, []string{"ready_to_merge"}) {
 		t.Errorf("reasons = %v", got.Reasons)
 	}
 	// ready_to_merge dates from the last approval, not from updated_at.
 	s = snap("me", note(4, "alice", 6, "approved this merge request", true))
 	s.MR.DetailedMergeStatus, s.MR.UpdatedAt = "mergeable", at(50)
-	if got := authoredItem(s, me); !got.At.Equal(at(6)) {
+	if got := authoredItem(s, me, time.Time{}); !got.At.Equal(at(6)) {
 		t.Errorf("ready_to_merge at %v, want %v", got.At, at(6))
 	}
 }
 
 func TestAuthoredNeedsRebase(t *testing.T) {
 	behind := 3
-	s := snap("me")
-	s.MergeMethod, s.MR.DivergedCommitsCount, s.MR.DetailedMergeStatus, s.MR.UpdatedAt = "ff", &behind, "not_approved", at(9)
-	got := authoredItem(s, me)
-	if !slices.Equal(got.Reasons, []string{"needs_rebase"}) || !slices.Equal(got.Blockers, []string{"behind_ff"}) || !got.At.Equal(at(9)) {
+	s := snap("me") // pushed at(2)
+	s.MergeMethod, s.MR.DivergedCommitsCount, s.MR.DetailedMergeStatus, s.MR.UpdatedAt = "ff", &behind, "not_approved", at(50)
+	// Since the target branch moved, not updated_at (which edits bump).
+	got := authoredItem(s, me, at(20))
+	if !slices.Equal(got.Reasons, []string{"needs_rebase"}) || !slices.Equal(got.Blockers, []string{"behind_ff"}) || !got.At.Equal(at(20)) {
 		t.Errorf("alone: %+v", got)
 	}
-	// With another reason, it does not move "at".
+	// Unknown: since my last push.
+	if got := authoredItem(s, me, time.Time{}); !got.At.Equal(at(2)) {
+		t.Errorf("unknown: at %v", got.At)
+	}
+	// With another reason: the newest wins.
 	s = snap("me", note(2, "alice", 3, "looks wrong", false))
-	s.MergeMethod, s.MR.DivergedCommitsCount, s.MR.UpdatedAt = "ff", &behind, at(50)
-	got = authoredItem(s, me)
-	if !slices.Equal(got.Reasons, []string{"new_comments", "needs_rebase"}) || !got.At.Equal(at(3)) {
+	s.MergeMethod, s.MR.DivergedCommitsCount = "ff", &behind
+	got = authoredItem(s, me, at(20))
+	if !slices.Equal(got.Reasons, []string{"new_comments", "needs_rebase"}) || !got.At.Equal(at(20)) {
 		t.Errorf("with a comment: %+v", got)
+	}
+	// Not ready to merge while blocked, even if GitLab says mergeable.
+	s.MR.DetailedMergeStatus = "mergeable"
+	if got := authoredItem(s, me, at(20)); slices.Contains(got.Reasons, "ready_to_merge") {
+		t.Errorf("mergeable but behind: %v", got.Reasons)
 	}
 	// Not for merge requests I review.
 	s.MR.Author.Username = "bob"
