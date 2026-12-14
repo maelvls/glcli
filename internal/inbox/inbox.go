@@ -26,7 +26,9 @@ type Item struct {
 	Kind string `json:"kind"`
 	// Reasons say why it waits on me: review_requested, new_commits,
 	// new_replies (in my threads, or mentioning me), new_comments (on my
-	// merge request), pipeline_failed, ready_to_merge, and
+	// merge request), pipeline_failed, needs_rebase (the target branch
+	// moved and the project merges fast-forward only or rebased),
+	// conflict, ready_to_merge, and
 	// todo:<action> (todo:mentioned, todo:directly_addressed, ...).
 	Reasons []string `json:"reasons,omitempty"`
 	Ref     string   `json:"ref"`
@@ -126,7 +128,8 @@ func Collect(ctx context.Context, c *gitlab.Client, o Options) (*Result, error) 
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			project := projectOf(x.m)
-			s, err := mr.Fetch(ctx, c, ref.MR{Host: o.Host, Project: project, IID: x.m.IID})
+			// Merge checks only matter on my own merge requests.
+			s, err := mr.FetchWith(ctx, c, ref.MR{Host: o.Host, Project: project, IID: x.m.IID}, mr.FetchOptions{NoChecks: x.kind == "review"})
 			if err != nil {
 				errs[i] = err
 				return
@@ -135,6 +138,10 @@ func Collect(ctx context.Context, c *gitlab.Client, o Options) (*Result, error) 
 				items[i] = reviewItem(s, o.People)
 			} else {
 				items[i] = authoredItem(s, o.People)
+				if err := addBehind(ctx, c, s, &items[i]); err != nil {
+					errs[i] = err
+					return
+				}
 			}
 		}()
 	}
@@ -306,6 +313,61 @@ func authoredItem(s *mr.Snapshot, p mr.People) Item {
 		it.add("ready_to_merge", at)
 	}
 	return it
+}
+
+// addBehind adds needs_rebase and conflict to an authored item whose
+// merge request, not a draft, is blocked by NEED_REBASE or CONFLICT. Its "at" is when
+// the target branch first moved past the merge request (the oldest commit
+// of the target branch that the merge request lacks), so that it stays
+// put while the target branch goes on moving.
+func addBehind(ctx context.Context, c *gitlab.Client, s *mr.Snapshot, it *Item) error {
+	if s.MR.Draft {
+		return nil // not trying to merge yet, as for ready_to_merge
+	}
+	failing, _ := s.Blocked()
+	var reasons []string
+	if slices.Contains(failing, "NEED_REBASE") {
+		reasons = append(reasons, "needs_rebase")
+	}
+	if slices.Contains(failing, "CONFLICT") {
+		reasons = append(reasons, "conflict")
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	at, err := behindSince(ctx, c, s)
+	if err != nil {
+		return err
+	}
+	for _, r := range reasons {
+		it.add(r, at)
+	}
+	return nil
+}
+
+// behindSince is the commit date of the oldest commit of the target
+// branch that is not in the merge request's base, or else when the merge
+// request was last updated.
+func behindSince(ctx context.Context, c *gitlab.Client, s *mr.Snapshot) (time.Time, error) {
+	if len(s.Versions) > 0 && s.Versions[0].BaseCommitSHA != "" {
+		q := url.Values{"ref_name": {s.Versions[0].BaseCommitSHA + ".." + s.MR.TargetBranch}}
+		commits, _, err := gitlab.GetAll[struct {
+			CommittedDate time.Time `json:"committed_date"`
+		}](ctx, c, "projects/"+strconv.Itoa(s.MR.ProjectID)+"/repository/commits", q, 3)
+		if err != nil && !gitlab.IsStatus(err, 404) {
+			return time.Time{}, err
+		}
+		var oldest time.Time
+		for _, cm := range commits {
+			if oldest.IsZero() || cm.CommittedDate.Before(oldest) {
+				oldest = cm.CommittedDate
+			}
+		}
+		if !oldest.IsZero() {
+			return oldest, nil
+		}
+	}
+	return s.MR.UpdatedAt, nil
 }
 
 func base(s *mr.Snapshot, kind string, p mr.People) Item {

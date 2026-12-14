@@ -255,8 +255,13 @@ per event, the events of mr wait (see "glcli mr wait --help"):
   approval  an approval given or withdrawn (kind approved, unapproved)
   state     merged, closed or reopened
   pipeline  the head pipeline reaching a final status
+  merge_checks
+            the set of failing merge checks changed: the target branch
+            moved (NEED_REBASE), a conflict appeared (CONFLICT), CI
+            started or stopped blocking (CI_MUST_PASS), ...
 
---on selects them (default push,comment,thread,approval,state); my own
+--on selects them (default push,comment,thread,approval,state,
+merge_checks); my own
 actions are left out unless --include-mine. Each line is flushed on its
 own; nothing else goes to stdout. Meant to run under a monitor that turns
 each line into a notification.
@@ -275,10 +280,18 @@ running. Without a state file (the first run), it starts from now. --cursor
 the state file up to date); --no-state neither reads nor writes it.
 
 Each line: {kind, ref, at, by, mine, sha, rebase_only, commits, commit,
-discussion_id, reply, thread_mine, file, line, body, state, status, url}
-(only the fields of its kind), with bodies cut after --max-chars. url is
-the comment, the thread, the compare view of a push, the pipeline, or the
-merge request.`,
+discussion_id, reply, thread_mine, file, line, body, state, status,
+failing, added, cleared, url} (only the fields of its kind), with bodies
+cut after --max-chars. url is the comment, the thread, the compare view of
+a push, the pipeline, or the merge request.
+
+A merge_checks line: {"kind":"merge_checks", "ref", "at", "failing":
+[...], "added": [...], "cleared": [...], "url"}, with GitLab's check
+identifiers (NEED_REBASE, CONFLICT, CI_MUST_PASS, DISCUSSIONS_NOT_RESOLVED,
+NOT_APPROVED, DRAFT_STATUS, ...). failing is every check failing now
+([] when none: mergeable), added those that started failing, cleared those
+that passed. "at" is when the change was seen. The failing set is kept in
+the cursor, so a resumed watch does not print it again.`,
 		Example: `  glcli mr watch https://gitlab.com/group/project/-/merge_requests/123
   glcli mr watch group/project!123 --on push,comment,pipeline
   glcli mr watch !123 --cursor eyJzIjoi... --no-state`,
@@ -407,7 +420,7 @@ merge request.`,
 						return err
 					}
 				}
-				prev = mr.NewCursor(s)
+				prev = mr.NewCursor(s).KeepChecks(prev)
 				save(prev)
 				if final {
 					if !printedState {
@@ -430,7 +443,7 @@ merge request.`,
 		},
 	}
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Start from this cursor (from mr get or mr wait) instead of the state file")
-	cmd.Flags().StringSliceVar(&on, "on", mr.DefaultTriggers, "Kinds of event to print: "+strings.Join(mr.Triggers, ", "))
+	cmd.Flags().StringSliceVar(&on, "on", mr.WatchDefaultTriggers, "Kinds of event to print: "+strings.Join(mr.Triggers, ", "))
 	cmd.Flags().BoolVar(&includeMine, "include-mine", false, "Also print my own pushes, approvals, resolves and merges")
 	cmd.Flags().IntVar(&maxChars, "max-chars", 240, "Cut comment bodies after this many characters")
 	cmd.Flags().StringSliceVar(&ignore, "ignore-author", nil, "Usernames whose comments do not count (bots are already left out); repeatable")

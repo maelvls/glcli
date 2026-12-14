@@ -63,6 +63,9 @@ type MergeRequest struct {
 	ClosedAt              *time.Time            `json:"closed_at"`
 	MergedBy              *User                 `json:"merged_by"`
 	BlockingDiscussionsOK bool                  `json:"blocking_discussions_resolved"`
+	// DivergedCommitsCount is how many commits the target branch has that
+	// the source branch lacks: only with include_diverged_commits_count.
+	DivergedCommitsCount *int `json:"diverged_commits_count"`
 }
 
 // Approvals is GET /projects/:id/merge_requests/:iid/approvals.

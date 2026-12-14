@@ -34,6 +34,11 @@ glcli does those once:
   comparing the patch of the merge request before and after the push.
 - `inbox` merges the to-do list with the merge requests I review or
   authored, and says why each one waits on me.
+- `mr get` lists every failing merge check (`blocked_by`), not only the
+  first one GitLab's `detailed_merge_status` names (`not_approved` hides
+  `need_rebase`), and `mr watch` prints a `merge_checks` line when that
+  set changes, such as when the target branch moves in a fast-forward-only
+  project.
 - `pipeline wait` follows trigger jobs into downstream pipelines and
   prints the end of the logs of the failed jobs.
 
@@ -55,6 +60,13 @@ only what came after, including what happened in between. The first run
 starts from now (`glcli inbox` lists what already waits). `--since`
 (inbox) or `--cursor` (mr) starts from an explicit point instead, and
 `--no-state` neither reads nor writes the state file.
+
+A `mr watch` line when the target branch moved (`--on merge_checks`, on
+by default):
+
+```json
+{"kind":"merge_checks","ref":"group/project!123","at":"2026-12-14T18:18:40Z","failing":["NEED_REBASE","NOT_APPROVED"],"added":["NEED_REBASE"],"url":"https://gitlab.com/group/project/-/merge_requests/123"}
+```
 
 `mr watch` exits 0 after printing the `state` line of a merge or close.
 Network errors and GitLab failures are noted on stderr and the watch goes
