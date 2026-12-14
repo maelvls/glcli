@@ -115,3 +115,21 @@ func TestMRWaitWaitsForThePatchID(t *testing.T) {
 		t.Errorf("asked %v, want %v", got, want)
 	}
 }
+
+// A wait that times out while it waits for the patch ID of a push still
+// prints the merge request, and the cursor it started from.
+func TestMRWaitTimeoutWhileWaitingForThePatchID(t *testing.T) {
+	f := newMRWaitFake(t, "18.5.1-ee")
+	opened := mrWaitOpened()
+	f.play(opened)
+	start := f.get()
+
+	f.play(opened.push(2, "head2", "base2", "", 5))
+	out := f.wait(start.Cursor, "--timeout", "15s")
+	if !out.TimedOut || len(out.Events) != 0 || out.MR.State != "opened" {
+		t.Errorf("timeout while waiting for the patch ID: %s; want timed_out and the merge request", out.raw)
+	}
+	if out.MR.Cursor != start.Cursor {
+		t.Errorf("mr.cursor = %q, want the cursor it started from, %q", out.MR.Cursor, start.Cursor)
+	}
+}

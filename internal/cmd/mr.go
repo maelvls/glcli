@@ -253,10 +253,12 @@ When --timeout runs out: events [], timed_out true, and mr.cursor is the
 				if s.Unsettled {
 					return false, nil // a push is landing: look again next time
 				}
+				// Kept before the patch ID is awaited: a timeout during
+				// that wait still prints the merge request.
+				last = s
 				if d.AwaitsPatchID(ctx, prev, s) {
 					return false, nil // GitLab has not computed the patch ID of the push yet
 				}
-				last = s
 				prev = prev.WithChecksOf(s)
 				events, err := d.Events(ctx, prev, s)
 				if err != nil {
