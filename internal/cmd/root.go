@@ -48,8 +48,12 @@ func run(rt *cli.Runtime, args []string) int {
 		}
 		return nil
 	}
+	unknown := catchUnknownCommands(root)
 	err := root.ExecuteContext(ctx)
 	cancel()
+	if err == nil {
+		err = unknown()
+	}
 	if err == nil {
 		return 0
 	}
@@ -135,6 +139,7 @@ $XDG_STATE_HOME/glcli or ~/.local/state/glcli).`,
 	root.PersistentFlags().StringVarP(&rt.RepoFlag, "repo", "R", "", "Project for short references such as !123: group/project or its URL")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.AddCommand(newMR(rt), newPipeline(rt), newInbox(rt), newAuth(rt), newSkills(rt))
+	addVersion(root, rt)
 	return root
 }
 
