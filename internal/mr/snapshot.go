@@ -156,14 +156,16 @@ var behindSince sync.Map
 
 // BehindSince is about when the merge request fell behind its target
 // branch: when the oldest commit of the target that it lacks was
-// committed. Zero when it is not behind, or that cannot be told.
+// committed. That is not when the commit reached the target (GitLab has
+// no cheap way to tell), but it stays the same while the merge request
+// stays behind. Zero when it is not behind, or that cannot be told.
 func BehindSince(ctx context.Context, c *gitlab.Client, s *Snapshot) (time.Time, error) {
 	n := s.MR.DivergedCommitsCount
 	if n == nil || *n <= 0 || len(s.Versions) == 0 || s.Versions[0].BaseCommitSHA == "" {
 		return time.Time{}, nil
 	}
 	base := s.Versions[0].BaseCommitSHA
-	key := c.Host.Name + "/" + strconv.Itoa(s.MR.ProjectID) + "/" + base + "/" + strconv.Itoa(*n)
+	key := c.Host.Name + "/" + strconv.Itoa(s.MR.ProjectID) + "/" + base + "/" + s.MR.TargetBranch + "/" + strconv.Itoa(*n)
 	if t, ok := behindSince.Load(key); ok {
 		return t.(time.Time), nil
 	}

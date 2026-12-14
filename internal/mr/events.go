@@ -310,12 +310,13 @@ func (d *Differ) Events(ctx context.Context, prev Cursor, s *Snapshot) ([]Event,
 	}
 
 	// Failing merge checks only the author can fix (the target branch
-	// moved, a conflict): appeared, changed or cleared. A change seen with
-	// a push is the push's doing (my rebase clearing behind_ff is mine,
-	// and does not end my wait unless --include-mine).
+	// moved, a conflict): appeared, changed or cleared. Clearing with a
+	// push is the push's doing (my rebase clearing behind_ff is mine, and
+	// does not end my wait unless --include-mine); a new blocker is never
+	// mine, even next to my push: the target branch may have moved.
 	if e, ok := MergeChecksEvent(prev.Blockers, s); ok {
 		for _, p := range events {
-			if p.Kind == "push" {
+			if p.Kind == "push" && !e.MergeChecks.Blocked {
 				e.By, e.Mine = p.By, p.Mine
 				break
 			}

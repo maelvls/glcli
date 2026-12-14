@@ -163,7 +163,7 @@ func TestMRWatchMergeChecksResume(t *testing.T) {
 func TestMRWatchReadsLegacyStateFile(t *testing.T) {
 	t.Setenv("GLCLI_STATE_DIR", t.TempDir())
 	st := mrWatchState{Ref: "example.com/g/p!1"}
-	if ok, err := loadLegacyMRState(st.Ref, []string{"push", "comment", "thread", "approval", "state", "merge_checks"}, false, nil, &st); ok || err != nil {
+	if ok, err := loadLegacyMRState(st.Ref, []string{"push", "comment", "thread", "approval", "state", "merge_checks"}, false, false, nil, &st); ok || err != nil {
 		t.Fatalf("no file yet: %v %v", ok, err)
 	}
 	path, err := state.Path("mr", st.Ref, "approval,comment,push,state,thread", "false", "")
@@ -175,15 +175,21 @@ func TestMRWatchReadsLegacyStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got mrWatchState
-	if ok, err := loadLegacyMRState(st.Ref, []string{"merge_checks", "state", "push", "comment", "thread", "approval"}, false, nil, &got); !ok || err != nil {
+	if ok, err := loadLegacyMRState(st.Ref, []string{"merge_checks", "state", "push", "comment", "thread", "approval"}, false, false, nil, &got); !ok || err != nil {
 		t.Fatalf("legacy file: %v %v %+v", ok, err, got)
 	}
 	// The blockers it saved were never printed by that watch.
 	if c, err := mr.DecodeCursor(got.Cursor); err != nil || c.SHA != "h1" || c.Blockers != nil {
 		t.Fatalf("cursor %+v, %v", c, err)
 	}
-	if ok, _ := loadLegacyMRState(st.Ref, []string{"push", "comment", "thread", "approval", "state"}, false, nil, &got); ok {
+	if ok, _ := loadLegacyMRState(st.Ref, []string{"push", "comment", "thread", "approval", "state"}, false, false, nil, &got); ok {
 		t.Error("without merge_checks, there is no older file to read")
+	}
+	if ok, _ := loadLegacyMRState(st.Ref, mr.DefaultTriggers, true, false, nil, &got); ok {
+		t.Error("the default list given in --on is a new watch")
+	}
+	if onStateKey(mr.DefaultTriggers, false) == onStateKey(mr.DefaultTriggers, true) || onStateKey([]string{"push"}, true) != "push" {
+		t.Error("onStateKey")
 	}
 }
 

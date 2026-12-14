@@ -231,13 +231,24 @@ type mrWatchState struct {
 	At     time.Time `json:"at"`
 }
 
+// onStateKey renders --on for the state file name of mr watch. merge_checks
+// named in --on counts on any merge request, and only on mine by default
+// (see selects): those are two watches, even with the same list.
+func onStateKey(on []string, onSet bool) string {
+	k := stateKey(on)
+	if onSet && slices.Contains(on, "merge_checks") {
+		k += "+all"
+	}
+	return k
+}
+
 // loadLegacyMRState reads the state file that the same mr watch had
 // before merge_checks joined the default --on: when on is that default,
 // the file of the old default. An explicit --on with merge_checks did not
 // exist before: the file of the same --on without merge_checks is another
 // watch's, whose cursor may be days old.
-func loadLegacyMRState(name string, on []string, includeMine bool, ignore []string, st *mrWatchState) (bool, error) {
-	if stateKey(on) != stateKey(mr.DefaultTriggers) {
+func loadLegacyMRState(name string, on []string, onSet, includeMine bool, ignore []string, st *mrWatchState) (bool, error) {
+	if onSet || stateKey(on) != stateKey(mr.DefaultTriggers) {
 		return false, nil
 	}
 	old := slices.DeleteFunc(slices.Clone(on), func(t string) bool { return t == "merge_checks" })
@@ -355,7 +366,7 @@ merge request.`,
 			name := strings.ToLower(r.Host + "/" + r.String())
 			path := ""
 			if !noState {
-				if path, err = state.Path("mr", name, stateKey(on), strconv.FormatBool(includeMine), stateKey(ignore)); err != nil {
+				if path, err = state.Path("mr", name, onStateKey(on, cmd.Flags().Changed("on")), strconv.FormatBool(includeMine), stateKey(ignore)); err != nil {
 					return endWatch(rt, err)
 				}
 			}
@@ -367,7 +378,7 @@ merge request.`,
 					// The state file of the same watch before merge_checks
 					// joined --on: its cursor has no blockers, so the
 					// current ones, if any, are printed once.
-					ok, err = loadLegacyMRState(name, on, includeMine, ignore, &st)
+					ok, err = loadLegacyMRState(name, on, cmd.Flags().Changed("on"), includeMine, ignore, &st)
 				}
 				if err == nil && ok {
 					prev, err = mr.DecodeCursor(st.Cursor)

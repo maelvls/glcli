@@ -165,3 +165,25 @@ func TestMergeChecksClearedByPushIsThePushers(t *testing.T) {
 		t.Fatalf("events = %+v", events)
 	}
 }
+
+// A blocker that appears next to my push is not mine: the target branch
+// may have moved meanwhile.
+func TestMergeChecksBlockedNextToMyPushIsNotMine(t *testing.T) {
+	s := blocked("ff", 2, false, "not_approved")
+	s.Discussions[1].Notes[0].Author.Username = "me"
+	prev := Cursor{SHA: "head1", State: "opened", MaxNote: 20, Approvers: []string{"bob"}, Pipeline: "9:failed"}
+	c := fakeCompare(t, map[string]string{"head1..head2": "@@ -1 +1 @@\n-old\n+new\n"})
+	d := &Differ{Client: c, People: People{Me: "me"}}
+	events, err := d.Events(context.Background(), prev, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if e.Kind == "merge_checks" && (e.Mine || e.By != "" || !e.MergeChecks.Blocked) {
+			t.Fatalf("merge_checks = %+v", e)
+		}
+	}
+	if !slices.Contains(kinds(events), "merge_checks") {
+		t.Fatalf("no merge_checks in %v", kinds(events))
+	}
+}
