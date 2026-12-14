@@ -65,7 +65,10 @@ func endWatch(rt *cli.Runtime, err error) error {
 		return err
 	}
 	l := errorLine{Kind: "error", Error: err.Error()}
-	if authFailed(err) {
+	switch {
+	case gitlab.IsStatus(err, 401):
+		l.Hint = rejectedTokenHint(err)
+	case authFailed(err):
 		l.Hint = "the token was rejected or lacks access: run `glab auth login --hostname <host>`, or `glcli auth status`"
 	}
 	_ = rt.Line(l)
@@ -101,6 +104,16 @@ func stateKey(ss []string) string {
 	return strings.Join(slices.Compact(out), ",")
 }
 
+// withInclude adds --include-author to the parts of a state file name
+// only when it is given, so that the watches started before the flag
+// existed keep their state file.
+func withInclude(include []string, parts ...string) []string {
+	if len(include) == 0 {
+		return parts
+	}
+	return append(parts, "include="+stateKey(include))
+}
+
 func newInboxWatch(rt *cli.Runtime) *cobra.Command {
 	var (
 		f        inboxFlags
@@ -123,7 +136,7 @@ on stderr and the watch goes on; a rejected token prints
 {"kind":"error",...} and exits 1.
 
 Resuming: what was seen is saved in a state file (~/.local/state/glcli/
-inbox/, one per host and --role/--ignore-author), so the same command run
+inbox/, one per host and --role/--ignore-author/--include-author), so the same command run
 again prints only what came after the previous run, including what
 happened while nothing was running. Without a state file (the first run),
 it starts from now: run "glcli inbox" for what already waits. --since
@@ -156,7 +169,7 @@ url}, with the title cut after --max-chars and the body after twice that.`,
 			}
 			path := ""
 			if !noState {
-				if path, err = state.Path("inbox", strings.ToLower(host), stateKey(f.roles), stateKey(f.ignore)); err != nil {
+				if path, err = state.Path("inbox", strings.ToLower(host), withInclude(f.include, stateKey(f.roles), stateKey(f.ignore))...); err != nil {
 					return endWatch(rt, err)
 				}
 			}
@@ -217,6 +230,7 @@ url}, with the title cut after --max-chars and the body after twice that.`,
 	cmd.Flags().StringVar(&f.since, "since", "", "Start from this time instead of the state file: 30m, 12h, 2d, 2026-11-26T14:30 or RFC 3339 (the checked_at of inbox)")
 	cmd.Flags().StringSliceVar(&f.roles, "role", validRoles, "Sources: review (MRs I review), authored (MRs I opened), todo (my to-do items)")
 	cmd.Flags().StringSliceVar(&f.ignore, "ignore-author", nil, "Usernames whose comments do not count (bots are already left out); repeatable")
+	cmd.Flags().StringSliceVar(&f.include, "include-author", nil, includeAuthorUsage)
 	cmd.Flags().IntVar(&maxChars, "max-chars", 120, "Cut titles after this many characters, and bodies after twice that")
 	cmd.Flags().DurationVar(&interval, "interval", defaultInboxInterval, "How long to wait between two looks (at least 5s)")
 	cmd.Flags().BoolVar(&noState, "no-state", false, "Neither read nor write the state file")
@@ -238,6 +252,7 @@ func newMRWatch(rt *cli.Runtime) *cobra.Command {
 		includeMine bool
 		maxChars    int
 		ignore      []string
+		include     []string
 		interval    time.Duration
 		noState     bool
 	)
@@ -273,7 +288,7 @@ rejected token prints {"kind":"error",...} and exits 1.
 
 Resuming: the cursor of what was printed is saved in a state file
 (~/.local/state/glcli/mr/, one per merge request and --on/--include-mine/
---ignore-author), so the same command run again prints only the events
+--ignore-author/--include-author), so the same command run again prints only the events
 after the previous run, including those that happened while nothing was
 running. Without a state file (the first run), it starts from now. --cursor
 (from mr get or mr wait) starts from that cursor instead (and then keeps
@@ -327,13 +342,13 @@ already failing, all in added, if any.`,
 			name := strings.ToLower(r.Host + "/" + r.String())
 			path, legacyPath := "", ""
 			if !noState {
-				if path, err = state.Path("mr", name, stateKey(on), strconv.FormatBool(includeMine), stateKey(ignore)); err != nil {
+				if path, err = state.Path("mr", name, withInclude(include, stateKey(on), strconv.FormatBool(includeMine), stateKey(ignore))...); err != nil {
 					return endWatch(rt, err)
 				}
 				// Before merge_checks, the default --on was mr wait's: an
 				// unchanged command resumes from that state file once.
 				if !cmd.Flags().Changed("on") {
-					if legacyPath, err = state.Path("mr", name, stateKey(mr.DefaultTriggers), strconv.FormatBool(includeMine), stateKey(ignore)); err != nil {
+					if legacyPath, err = state.Path("mr", name, withInclude(include, stateKey(mr.DefaultTriggers), strconv.FormatBool(includeMine), stateKey(ignore))...); err != nil {
 						return endWatch(rt, err)
 					}
 				}
@@ -377,7 +392,7 @@ already failing, all in added, if any.`,
 			announce := fromState && !prev.Checked && slices.Contains(on, "merge_checks")
 			err = rt.Watch(ctx, interval, func() error {
 				if m == nil {
-					mc, err := openMR(ctx, rt, args[0], ignore)
+					mc, err := openMR(ctx, rt, args[0], ignore, include)
 					if err != nil {
 						return err
 					}
@@ -483,6 +498,7 @@ already failing, all in added, if any.`,
 	cmd.Flags().BoolVar(&includeMine, "include-mine", false, "Also print my own pushes, approvals, resolves and merges")
 	cmd.Flags().IntVar(&maxChars, "max-chars", 240, "Cut comment bodies after this many characters")
 	cmd.Flags().StringSliceVar(&ignore, "ignore-author", nil, "Usernames whose comments do not count (bots are already left out); repeatable")
+	cmd.Flags().StringSliceVar(&include, "include-author", nil, includeAuthorUsage)
 	cmd.Flags().DurationVar(&interval, "interval", defaultMRInterval, "How long to wait between two looks (at least 5s)")
 	cmd.Flags().BoolVar(&noState, "no-state", false, "Neither read nor write the state file")
 	cmd.Annotations = map[string]string{noTimeout: "true"}
