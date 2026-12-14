@@ -63,6 +63,26 @@ func fetchChecks(ctx context.Context, c *gitlab.Client, project string, iid int)
 	return data.Project.MergeRequest.MergeabilityChecks, true, nil
 }
 
+// FetchChecks reads the mergeability checks of s.MR into s, as FetchWith
+// does: with GraphQL, or else guessed from the REST fields, which needs
+// s.MR read with include_diverged_commits_count.
+func FetchChecks(ctx context.Context, c *gitlab.Client, s *Snapshot) error {
+	checks, ok, err := fetchChecks(ctx, c, projectPath(s.MR), s.MR.IID)
+	if err != nil {
+		return err
+	}
+	if ok {
+		s.Checks, s.ChecksFrom = checks, checksGraphQL
+		return nil
+	}
+	method, err := mergeMethod(ctx, c, s.MR.ProjectID)
+	if err != nil {
+		return err
+	}
+	s.Checks, s.ChecksFrom = restChecks(s.MR, method), checksREST
+	return nil
+}
+
 // mergeMethods caches the merge method of projects (host/id), for
 // mergeMethodTTL: a watch sees a change of setting soon enough.
 var mergeMethods sync.Map
