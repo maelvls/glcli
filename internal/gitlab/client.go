@@ -2,6 +2,7 @@
 package gitlab
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -202,16 +203,26 @@ func (c *Client) host() config.Host {
 	return c.Host
 }
 
-// do sends GET path. When GitLab answers 401 and Renewer has another token
-// for the host, it sends the request once more with that token, and the
-// requests that follow use it too: a command that waits for hours goes on
-// after glab renewed the token it started with.
+// do sends GET path. See request for what happens on a 401.
 func (c *Client) do(ctx context.Context, path string, q url.Values) (*http.Response, error) {
+	u := c.base() + "/api/v4/" + path
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	return c.request(ctx, http.MethodGet, u, path, nil)
+}
+
+// request makes the request; path names it in errors and traces. When
+// GitLab answers 401 and Renewer has another token for the host, it sends
+// the request once more with that token, and the requests that follow use
+// it too: a command that waits for hours goes on after glab renewed the
+// token it started with.
+func (c *Client) request(ctx context.Context, method, u, path string, body []byte) (*http.Response, error) {
 	h, generation := c.host(), 0
 	if c.Renewer != nil {
 		generation = c.Renewer.Generation()
 	}
-	resp, err := c.send(ctx, h, path, q)
+	resp, err := c.send(ctx, h, method, u, path, body)
 	var apiErr *APIError
 	// A 401 from where the token was not sent says nothing about the token.
 	if c.Renewer == nil || !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized || apiErr.RedirectedTo != "" {
@@ -228,24 +239,27 @@ func (c *Client) do(ctx context.Context, path string, q url.Values) (*http.Respo
 	c.renewed = &h
 	c.mu.Unlock()
 	if c.Trace != nil {
-		c.Trace("GET %s %s: the token was rejected and there is another one for this host: trying again with it", h.Name, path)
+		c.Trace("%s %s %s: the token was rejected and there is another one for this host: trying again with it", method, h.Name, path)
 	}
-	return c.send(ctx, h, path, q)
+	return c.send(ctx, h, method, u, path, body)
 }
 
-// send sends GET path with the token of h.
-func (c *Client) send(ctx context.Context, h config.Host, path string, q url.Values) (*http.Response, error) {
-	u := c.base() + "/api/v4/" + path
-	if len(q) > 0 {
-		u += "?" + q.Encode()
+// send makes the request once, with the token of h.
+func (c *Client) send(ctx context.Context, h config.Host, method, u, path string, body []byte) (*http.Response, error) {
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, method, u, r)
 	if err != nil {
 		return nil, err
 	}
 	authorize(req, h)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "glcli")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	start := time.Now()
 	resp, err := c.HTTP.Do(req)
 	if c.Trace != nil {
@@ -253,15 +267,15 @@ func (c *Client) send(ctx context.Context, h config.Host, path string, q url.Val
 		if resp != nil {
 			status = "HTTP " + strconv.Itoa(resp.StatusCode)
 		}
-		c.Trace("GET %s %s: %s, %s", h.Name, path, time.Since(start).Round(time.Millisecond), status)
+		c.Trace("%s %s %s: %s, %s", method, h.Name, path, time.Since(start).Round(time.Millisecond), status)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
 		defer resp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		apiErr := &APIError{Host: h.Name, TokenSource: h.TokenSource, OAuth: h.OAuth, TokenExpiry: h.Expiry, Method: http.MethodGet, Path: path, Status: resp.StatusCode, Message: errorMessage(body)}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		apiErr := &APIError{Host: h.Name, TokenSource: h.TokenSource, OAuth: h.OAuth, TokenExpiry: h.Expiry, Method: method, Path: path, Status: resp.StatusCode, Message: errorMessage(b)}
 		// On the host of the request, the request that was answered tells
 		// whether the token went with it: not after a redirect to http,
 		// nor after a chain of redirects that came back to the host after
@@ -287,6 +301,47 @@ func authorize(req *http.Request, h config.Host) {
 		return
 	}
 	req.Header.Set("PRIVATE-TOKEN", h.Token)
+}
+
+// GraphQLError is an answer of the GraphQL API with errors: a field this
+// GitLab does not know, a query it refuses.
+type GraphQLError struct{ Messages []string }
+
+func (e *GraphQLError) Error() string {
+	return "GitLab GraphQL: " + strings.Join(e.Messages, "; ")
+}
+
+// GraphQL runs a read-only query and decodes its "data" into out.
+func (c *Client) GraphQL(ctx context.Context, query string, vars map[string]any, out any) error {
+	body, err := json.Marshal(map[string]any{"query": query, "variables": vars})
+	if err != nil {
+		return err
+	}
+	resp, err := c.request(ctx, http.MethodPost, c.base()+"/api/graphql", "graphql", body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var ans struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&ans); err != nil {
+		return fmt.Errorf("GitLab GraphQL: decoding the answer: %w", err)
+	}
+	if len(ans.Errors) > 0 {
+		e := &GraphQLError{}
+		for _, m := range ans.Errors {
+			e.Messages = append(e.Messages, m.Message)
+		}
+		return e
+	}
+	if len(ans.Data) == 0 || string(ans.Data) == "null" {
+		return &GraphQLError{Messages: []string{"no data"}}
+	}
+	return json.Unmarshal(ans.Data, out)
 }
 
 func errorMessage(body []byte) string {

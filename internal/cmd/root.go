@@ -49,8 +49,12 @@ func run(rt *cli.Runtime, args []string) int {
 		}
 		return nil
 	}
+	unknown := catchUnknownCommands(root)
 	err := root.ExecuteContext(ctx)
 	cancel()
+	if err == nil {
+		err = unknown()
+	}
 	if err == nil {
 		return 0
 	}
@@ -121,7 +125,7 @@ func rejectedTokenHint(err error) string {
 		source = apiErr.TokenSource
 	}
 	if strings.HasPrefix(source, "$") {
-		return "the token from " + source + " was rejected by " + host + ": unset it (glcli then reads glab's config) or replace it; `glcli auth status` shows where each token comes from"
+		return "the token from " + source + " was rejected by " + host + ": unset it (glcli then reads glab's config, once neither $GLCLI_TOKEN nor $GITLAB_TOKEN is set) or replace it; `glcli auth status` shows where each token comes from"
 	}
 	// glab's config has another token by now, but for another API address
 	// or another user than this command started with: it was not used.
@@ -171,8 +175,10 @@ is waiting on happens, and print it:
 
   glcli inbox                what waits on me: review requests, replies, pushes
   glcli inbox wait           block until something new waits on me
+  glcli inbox watch          one line per new inbox item, never exits
   glcli mr get <mr>          the state of a merge request, with a cursor
   glcli mr wait <mr>         block until someone comments, pushes, resolves, approves or merges
+  glcli mr watch <mr>        one line per event, until merged or closed
   glcli mr discussions <mr>  the threads of a merge request
   glcli pipeline wait <mr>   block until the head pipeline (and its downstream ones) finish
 
@@ -182,7 +188,9 @@ checkout of the project.
 Environment: GLCLI_HOST (default host), GLCLI_TOKEN or GITLAB_TOKEN (a
 personal, project or group access token for the default host, used
 instead of glab's), GLCLI_DEBUG=1 (trace each API call on stderr),
-GLCLI_COMMAND_TIMEOUT_MS (30000; the wait commands have no timeout).
+GLCLI_COMMAND_TIMEOUT_MS (30000; the wait and watch commands have no
+timeout), GLCLI_STATE_DIR (state files of the watch commands; default
+$XDG_STATE_HOME/glcli or ~/.local/state/glcli).
 
 Tokens: glcli reads the token glab wrote to its config file, whether glab
 logged in with a token or with OAuth. It does not read the keyring of the
@@ -190,7 +198,7 @@ operating system, where glab 1.111.0 and later keep tokens unless
 "glab auth login" is given --insecure-storage: use that flag, or
 GLCLI_TOKEN. glcli never renews the token of an OAuth login, which expires
 after two hours: glab does when it calls GitLab ("glab auth status"), and
-glcli then reads the new one, even in the middle of a wait command.`,
+glcli then reads the new one, even in the middle of a wait or watch command.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -198,6 +206,7 @@ glcli then reads the new one, even in the middle of a wait command.`,
 	root.PersistentFlags().StringVarP(&rt.RepoFlag, "repo", "R", "", "Project for short references such as !123: group/project or its URL")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.AddCommand(newMR(rt), newPipeline(rt), newInbox(rt), newAuth(rt), newSkills(rt))
+	addVersion(root, rt)
 	return root
 }
 

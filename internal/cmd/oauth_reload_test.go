@@ -195,7 +195,7 @@ func TestRejectedTokenUnchangedHints(t *testing.T) {
 		// A token from the environment: glab's config is not read again,
 		// logging in or running glab would change nothing.
 		{name: "$GLCLI_TOKEN on a host glab logged in to with OAuth", config: oauthConfig("oauth-SECRET", past), env: map[string]string{"GLCLI_TOKEN": "glpat-env-SECRET"}, sent: "PRIVATE-TOKEN: glpat-env-SECRET", loads: 1,
-			want: []string{"glcli: the token from $GLCLI_TOKEN was rejected by gitlab.com: unset it (glcli then reads glab's config) or replace it; `glcli auth status` shows where each token comes from\n"},
+			want: []string{"glcli: the token from $GLCLI_TOKEN was rejected by gitlab.com: unset it (glcli then reads glab's config, once neither $GLCLI_TOKEN nor $GITLAB_TOKEN is set) or replace it; `glcli auth status` shows where each token comes from\n"},
 			not:  []string{"OAuth", "expire", "glab auth"}},
 		{name: "$GITLAB_TOKEN", config: patConfig("glpat-SECRET"), env: map[string]string{"GITLAB_TOKEN": "glpat-env-SECRET"}, sent: "PRIVATE-TOKEN: glpat-env-SECRET", loads: 1,
 			want: []string{"glcli: the token from $GITLAB_TOKEN was rejected by gitlab.com: unset it"},
@@ -337,15 +337,15 @@ func barrier(t *testing.T, n int) func(seen int) {
 	}
 }
 
-// "mr get" sends four requests at once. When the four are rejected, the
-// config is read again once, not four times, and the four are made again
-// with the new token.
+// "mr get" sends five requests at once (four REST, one GraphQL). When
+// the five are rejected, the config is read again once, not five times,
+// and the five are made again with the new token.
 func TestConcurrentRejectionsReadTheConfigOnce(t *testing.T) {
 	g := &gate{accept: "Authorization: Bearer oauth-NEW-SECRET"}
 	rt, stdout, stderr, path := fakeGitLabOnDisk(t, g.handler(mergeRequest), oauthConfig("oauth-OLD-SECRET", past))
 	loads := countLoads(rt)
-	// glab renewed the token before the four requests were answered.
-	wait := barrier(t, 4)
+	// glab renewed the token before the five requests were answered.
+	wait := barrier(t, 5)
 	var renew sync.Once
 	g.rejecting = func(seen int) {
 		wait(seen)
@@ -365,23 +365,23 @@ func TestConcurrentRejectionsReadTheConfigOnce(t *testing.T) {
 		t.Errorf("nothing expected on stderr, got %s", stderr.String())
 	}
 	seen := g.requests()
-	if len(seen) < 8 {
-		t.Fatalf("want four rejected requests and the same four again, got %q", seen)
+	if len(seen) < 10 {
+		t.Fatalf("want five rejected requests and the same five again, got %q", seen)
 	}
 	for i, s := range seen {
-		if want := map[bool]string{true: "Authorization: Bearer oauth-OLD-SECRET", false: "Authorization: Bearer oauth-NEW-SECRET"}[i < 4]; s != want {
+		if want := map[bool]string{true: "Authorization: Bearer oauth-OLD-SECRET", false: "Authorization: Bearer oauth-NEW-SECRET"}[i < 5]; s != want {
 			t.Errorf("request %d: got %q, want %q", i+1, s, want)
 		}
 	}
 	if n := loads.Load(); n != 2 {
-		t.Errorf("the config was read %d times, want 2 (once, and once for the four 401s)", n)
+		t.Errorf("the config was read %d times, want 2 (once, and once for the five 401s)", n)
 	}
 }
 
-// The same four requests, rejected while the config still has the same
-// token: it is read again once, and the command fails after four requests.
+// The same five requests, rejected while the config still has the same
+// token: it is read again once, and the command fails after five requests.
 func TestConcurrentRejectionsWithTheSameTokenReadTheConfigOnce(t *testing.T) {
-	g := &gate{accept: "nothing", rejecting: barrier(t, 4)}
+	g := &gate{accept: "nothing", rejecting: barrier(t, 5)}
 	rt, stdout, stderr, _ := fakeGitLabOnDisk(t, g.handler(mergeRequest), oauthConfig("oauth-SECRET", past))
 	loads := countLoads(rt)
 	if code := run(rt, []string{"mr", "get", "group/project!1"}); code != 1 {
@@ -394,11 +394,11 @@ func TestConcurrentRejectionsWithTheSameTokenReadTheConfigOnce(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("nothing expected on stdout, got %s", stdout.String())
 	}
-	if seen := g.requests(); len(seen) != 4 {
-		t.Errorf("want four requests and none made again, got %q", seen)
+	if seen := g.requests(); len(seen) != 5 {
+		t.Errorf("want five requests and none made again, got %q", seen)
 	}
 	if n := loads.Load(); n != 2 {
-		t.Errorf("the config was read %d times, want 2 (once, and once for the four 401s)", n)
+		t.Errorf("the config was read %d times, want 2 (once, and once for the five 401s)", n)
 	}
 }
 

@@ -177,21 +177,35 @@ func GitRemote() (host, project string, err error) {
 }
 
 // remoteError is the error for a remote URL that ParseRemote cannot read.
-// A remote can hold a token (https://oauth2:glpat-…@host/…), so what
-// precedes its last "@" is never shown. It is cut by hand: url.Parse fails
-// on these URLs.
+// A remote can hold a token (https://oauth2:glpat-…@host/…, or
+// ?private_token=glpat-…), so what precedes its last "@" and what follows
+// a "?" are never shown. It is cut by hand: url.Parse fails on these URLs.
 func remoteError(raw string) error {
-	at := strings.LastIndex(raw, "@")
-	if at < 0 {
-		return fmt.Errorf("cannot read the remote URL %q", raw)
+	shown, left := raw, ""
+	if at := strings.LastIndex(raw, "@"); at >= 0 {
+		scheme := ""
+		for _, s := range []string{"https://", "http://", "ssh://", "git://"} {
+			if strings.HasPrefix(raw, s) {
+				scheme = s
+			}
+		}
+		shown, left = scheme+raw[at+1:], "what precedes the @"
 	}
-	scheme := ""
-	for _, s := range []string{"https://", "http://", "ssh://", "git://"} {
-		if strings.HasPrefix(raw, s) {
-			scheme = s
+	if q := strings.Index(shown, "?"); q >= 0 {
+		shown = shown[:q]
+		if left == "" {
+			left = "its query"
+		} else {
+			left += " and its query"
 		}
 	}
-	return fmt.Errorf("cannot read the remote URL %q (what precedes the @ is left out)", scheme+raw[at+1:])
+	switch {
+	case left == "":
+		return fmt.Errorf("cannot read the remote URL %q", shown)
+	case strings.Contains(left, " and "):
+		return fmt.Errorf("cannot read the remote URL %q (%s are left out)", shown, left)
+	}
+	return fmt.Errorf("cannot read the remote URL %q (%s is left out)", shown, left)
 }
 
 // ParseRemote reads a git remote URL: git@host:group/project.git,
@@ -214,11 +228,12 @@ func ParseRemote(s string) (host, project string, ok bool) {
 	if colon < 0 || colon < at {
 		return "", "", false
 	}
-	host = s[at+1 : colon]
-	// "a@glpat-…@host:group/project" would make the token part of the host.
-	if strings.Contains(host, "@") {
+	// A second "@" means credentials before the host ("a@glpat-…@host:…",
+	// "a@glpat-…:pw@host:…"): reading it would give the token as host.
+	if strings.Count(s, "@") > 1 {
 		return "", "", false
 	}
+	host = s[at+1 : colon]
 	project = strings.TrimSuffix(strings.Trim(s[colon+1:], "/"), ".git")
 	return host, project, host != "" && project != ""
 }

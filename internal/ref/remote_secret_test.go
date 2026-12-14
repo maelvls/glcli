@@ -22,10 +22,26 @@ var unreadableRemotes = []struct{ url, shown string }{
 	{"oauth2:" + remoteSecret + "@gitlab.com:group/project.git", `"gitlab.com:group/project.git"`},
 	{"oauth2:" + remoteSecret + "@gitlab.com", `"gitlab.com"`},
 	{"git@" + remoteSecret + "@gitlab.com:group/project.git", `"gitlab.com:group/project.git"`},
+	{"git@" + remoteSecret + ":password@gitlab.com:group/project.git", `"gitlab.com:group/project.git"`},
 	// A password with a slash or an "@" in it, a token as the scheme.
 	{"https://oauth2:" + remoteSecret + "/x@gitlab.com:group/project.git", `"https://gitlab.com:group/project.git"`},
 	{"https://oauth2:p@" + remoteSecret + "@gitlab.com:group/project.git", `"https://gitlab.com:group/project.git"`},
 	{remoteSecret + "://oauth2@gitlab.com", `"gitlab.com"`},
+}
+
+// A token in the query of a remote is not shown either.
+func TestRemoteErrorHidesQuery(t *testing.T) {
+	for _, tc := range []struct{ url, want string }{
+		{"https://gitlab.com?private_token=" + remoteSecret, `cannot read the remote URL "https://gitlab.com" (its query is left out)`},
+		{"https://oauth2:x@gitlab.com?private_token=" + remoteSecret, `cannot read the remote URL "https://gitlab.com" (what precedes the @ and its query are left out)`},
+	} {
+		if _, _, ok := ParseRemote(tc.url); ok {
+			t.Errorf("ParseRemote(%q): expected a failure", tc.url)
+		}
+		if got := remoteError(tc.url).Error(); got != tc.want {
+			t.Errorf("%q:\n got %s\nwant %s", tc.url, got, tc.want)
+		}
+	}
 }
 
 func TestRemoteErrorHidesCredentials(t *testing.T) {

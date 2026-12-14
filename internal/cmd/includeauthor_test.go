@@ -23,6 +23,8 @@ func oneComment(author string) http.HandlerFunc {
 			fmt.Fprint(w, `[]`)
 		case strings.HasSuffix(p, "/merge_requests/1"):
 			fmt.Fprint(w, m)
+		case p == "/api/v4/projects/5":
+			fmt.Fprint(w, `{"merge_method":"merge"}`)
 		case strings.HasSuffix(p, "/merge_requests/1/approvals"):
 			fmt.Fprint(w, `{}`)
 		case strings.HasSuffix(p, "/merge_requests/1/discussions"):

@@ -31,6 +31,8 @@ func TestPeopleHuman(t *testing.T) {
 		{"me, even when included", People{Me: "me", Include: set("me")}, "me", false},
 		{"me as a bot, even when included", People{Me: sa, Include: set(sa)}, sa, false},
 		{"including someone who is not a bot changes nothing", People{Me: "me", Include: set("alice")}, "alice", true},
+		{"case is ignored when ignoring", People{Me: "me", Ignore: set("gitlabduo")}, "GitLabDuo", false},
+		{"case is ignored when including", People{Me: "me", Include: set("gitlab-security-bot")}, "GitLab-Security-Bot", true},
 	}
 	for _, tt := range tests {
 		if got := tt.people.Human(gitlab.User{Username: tt.user}); got != tt.want {
