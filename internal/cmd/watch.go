@@ -403,7 +403,7 @@ already failing, all in added, if any.`,
 				if err != nil {
 					return err
 				}
-				warnTruncated(rt, s)
+				warnSnapshot(rt, s)
 				warned.note(rt, rt.TakeWarnings())
 				final := s.MR.State == "merged" || s.MR.State == "closed"
 				if fromState {

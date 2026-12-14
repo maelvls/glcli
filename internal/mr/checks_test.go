@@ -170,6 +170,8 @@ func TestFetchChecks(t *testing.T) {
 
 	// An older GitLab without mergeabilityChecks: guessed from REST.
 	graphql = `{"errors":[{"message":"Field 'mergeabilityChecks' doesn't exist on type 'MergeRequest'"}]}`
+	c = gitlab.New(config.Host{Name: "fetch-checks-test-old", Token: "x"})
+	c.BaseURL = srv.URL
 	s, err = Fetch(context.Background(), c, ref.MR{Project: "g/p", IID: 1})
 	if err != nil {
 		t.Fatal(err)
