@@ -168,11 +168,44 @@ func GitRemote() (host, project string, err error) {
 			return "", "", fmt.Errorf("git remote get-url %s: %w", first, err)
 		}
 	}
-	h, p, ok := ParseRemote(strings.TrimSpace(string(out)))
+	raw := strings.TrimSpace(string(out))
+	h, p, ok := ParseRemote(raw)
 	if !ok {
-		return "", "", fmt.Errorf("cannot read the remote URL %q", strings.TrimSpace(string(out)))
+		return "", "", remoteError(raw)
 	}
 	return h, p, nil
+}
+
+// remoteError is the error for a remote URL that ParseRemote cannot read.
+// A remote can hold a token (https://oauth2:glpat-…@host/…, or
+// ?private_token=glpat-…), so what precedes its last "@" and what follows
+// a "?" are never shown. It is cut by hand: url.Parse fails on these URLs.
+func remoteError(raw string) error {
+	shown, left := raw, ""
+	if at := strings.LastIndex(raw, "@"); at >= 0 {
+		scheme := ""
+		for _, s := range []string{"https://", "http://", "ssh://", "git://"} {
+			if strings.HasPrefix(raw, s) {
+				scheme = s
+			}
+		}
+		shown, left = scheme+raw[at+1:], "what precedes the @"
+	}
+	if q := strings.Index(shown, "?"); q >= 0 {
+		shown = shown[:q]
+		if left == "" {
+			left = "its query"
+		} else {
+			left += " and its query"
+		}
+	}
+	switch {
+	case left == "":
+		return fmt.Errorf("cannot read the remote URL %q", shown)
+	case strings.Contains(left, " and "):
+		return fmt.Errorf("cannot read the remote URL %q (%s are left out)", shown, left)
+	}
+	return fmt.Errorf("cannot read the remote URL %q (%s is left out)", shown, left)
 }
 
 // ParseRemote reads a git remote URL: git@host:group/project.git,
@@ -193,6 +226,11 @@ func ParseRemote(s string) (host, project string, ok bool) {
 	at := strings.Index(s, "@")
 	colon := strings.Index(s, ":")
 	if colon < 0 || colon < at {
+		return "", "", false
+	}
+	// A second "@" means credentials before the host ("a@glpat-…@host:…",
+	// "a@glpat-…:pw@host:…"): reading it would give the token as host.
+	if strings.Count(s, "@") > 1 {
 		return "", "", false
 	}
 	host = s[at+1 : colon]
