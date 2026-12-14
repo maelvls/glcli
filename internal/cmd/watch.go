@@ -291,7 +291,9 @@ identifiers (NEED_REBASE, CONFLICT, CI_MUST_PASS, DISCUSSIONS_NOT_RESOLVED,
 NOT_APPROVED, DRAFT_STATUS, ...). failing is every check failing now
 ([] when none: mergeable), added those that started failing, cleared those
 that passed. "at" is when the change was seen. The failing set is kept in
-the cursor, so a resumed watch does not print it again.`,
+the cursor, so a resumed watch does not print it again. A watch that
+starts from now (no state file, no --cursor) first prints the checks
+already failing, all in added, if any.`,
 		Example: `  glcli mr watch https://gitlab.com/group/project/-/merge_requests/123
   glcli mr watch group/project!123 --on push,comment,pipeline
   glcli mr watch !123 --cursor eyJzIjoi... --no-state`,
@@ -367,6 +369,29 @@ the cursor, so a resumed watch does not print it again.`,
 				warned warningsOnce
 			)
 			looked := false
+			// announce: a watch that starts from now prints the merge checks
+			// already failing, once they are known (GitLab may still be
+			// checking on the first look), so that an MR already behind is
+			// not silent until its checks change again.
+			var (
+				announce bool
+				s        *mr.Snapshot
+			)
+			announceChecks := func() error {
+				if !announce {
+					return nil
+				}
+				failing, ok := s.Blocked()
+				if !ok {
+					return nil
+				}
+				announce = false
+				if len(failing) == 0 {
+					return nil
+				}
+				at := s.FetchedAt.UTC().Round(time.Second)
+				return printLine(rt, mr.Line{Kind: "merge_checks", Ref: s.Ref.String(), At: &at, Failing: &failing, Added: failing, URL: s.MR.WebURL})
+			}
 			err = rt.Watch(ctx, interval, func() error {
 				if m == nil {
 					mc, err := openMR(ctx, rt, args[0], ignore)
@@ -375,8 +400,8 @@ the cursor, so a resumed watch does not print it again.`,
 					}
 					m, d = mc, &mr.Differ{Client: mc.client, People: mc.people, MaxBodyChars: 0}
 				}
-				s, err := mr.Fetch(ctx, m.client, m.ref)
-				if err != nil {
+				var err error
+				if s, err = mr.Fetch(ctx, m.client, m.ref); err != nil {
 					return err
 				}
 				warnTruncated(rt, s)
@@ -398,6 +423,10 @@ the cursor, so a resumed watch does not print it again.`,
 						return nil // a push is landing: start once it has
 					}
 					prev, haveCursor, looked = mr.NewCursor(s), true, true
+					announce = slices.Contains(on, "merge_checks")
+					if err := announceChecks(); err != nil {
+						return err
+					}
 					save(prev)
 					if final {
 						rt.Notef("the merge request is already %s: nothing more will happen to it", s.MR.State)
@@ -414,6 +443,9 @@ the cursor, so a resumed watch does not print it again.`,
 				looked = true
 				if s.Unsettled {
 					return nil // a push is landing: look again next time
+				}
+				if err := announceChecks(); err != nil {
+					return err
 				}
 				events, err := d.Events(ctx, prev, s)
 				if err != nil {
