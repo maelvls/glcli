@@ -354,11 +354,25 @@ func behindSince(ctx context.Context, c *gitlab.Client, s *mr.Snapshot) (time.Ti
 		// merge commit dates the merge), not those of the branches merged
 		// into it, which can be much older.
 		q := url.Values{"ref_name": {s.Versions[0].BaseCommitSHA + ".." + s.MR.TargetBranch}, "first_parent": {"true"}}
-		commits, _, err := gitlab.GetAll[struct {
+		type commit struct {
 			CommittedDate time.Time `json:"committed_date"`
-		}](ctx, c, "projects/"+strconv.Itoa(s.MR.ProjectID)+"/repository/commits", q, 3)
+		}
+		commits, truncated, err := gitlab.GetAll[commit](ctx, c, "projects/"+strconv.Itoa(s.MR.ProjectID)+"/repository/commits", q, 3)
 		if err != nil && !gitlab.IsStatus(err, 404) {
 			return time.Time{}, err
+		}
+		if truncated {
+			// More than 300 behind: the oldest of the newest 300 would move
+			// with the target branch. The base commit's date is a little
+			// earlier than the truth, but it stays put.
+			var b commit
+			err := c.Get(ctx, "projects/"+strconv.Itoa(s.MR.ProjectID)+"/repository/commits/"+s.Versions[0].BaseCommitSHA, nil, &b)
+			if err != nil && !gitlab.IsStatus(err, 404) {
+				return time.Time{}, err
+			}
+			if !b.CommittedDate.IsZero() {
+				return b.CommittedDate, nil
+			}
 		}
 		var oldest time.Time
 		for _, cm := range commits {
