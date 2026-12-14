@@ -471,7 +471,7 @@ pipeline), 1 on error, 130 when interrupted.`,
 					return ctx.Err()
 				}
 				switch {
-				case err == nil && !r.Running && last != nil && last.Running && !last.Partial() && unreadableSince(r, last):
+				case err == nil && !r.Running && last != nil && last.Running && unreadableSince(r, last):
 					// The polls read the whole tree, and it was running. This
 					// read lacks part of it (a pipeline that appeared since,
 					// and cannot be read): it cannot tell that the tree has

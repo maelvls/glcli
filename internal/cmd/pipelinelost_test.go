@@ -254,6 +254,40 @@ func TestPipelineWaitPartialReadAtTheTimeout(t *testing.T) {
 	}
 }
 
+// As above, but pipeline 30 could never be read (its trigger jobs are
+// refused from the first poll): the last poll is already partial. The
+// pipeline 40 that appears with the read made at the timeout still hides
+// part of the tree, so the result stays what the last poll saw.
+func TestPipelineWaitPartialReadAtTheTimeoutAfterPartialPolls(t *testing.T) {
+	running := func(int) string { return "running" }
+	refuse30 := func(path string, _, _ int) int {
+		if path == secretPipeline+"/bridges" {
+			return 403
+		}
+		return 0
+	}
+	l := &lostTree{status20: running, status30: running, refuse: refuse30}
+	e := newWaitEnv(t, l.answers)
+	if code, out := e.wait(t, "--timeout", "2m"); code != 0 || string(out["timed_out"]) != "true" {
+		t.Fatalf("exit %d, %s (stderr: %s)", code, e.stdout.String(), e.stderr.String())
+	}
+	last := l.nth[waitPipeline+"/bridges"]
+
+	l = &lostTree{status20: running, status30: running, refuse: refuse30, late: func(nth int) bool { return nth == last }}
+	e = newWaitEnv(t, l.answers)
+	code, _ := e.wait(t, "--timeout", "2m")
+	if code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, e.stderr.String())
+	}
+	if l.nth["projects/9/pipelines/40/bridges"] == 0 {
+		t.Fatal("the test must have met the pipeline 40")
+	}
+	res := e.downstreamResult(t)
+	if !res.TimedOut || !res.Running {
+		t.Errorf("want what the last poll saw, running and timed out, got %s", e.stdout.String())
+	}
+}
+
 // At the read made at --timeout, the tree has just finished, and GitLab
 // refuses the failed jobs of pipeline 20, which the polls saw but never
 // asked the jobs of. No pipeline is hidden: the result is that read, a
