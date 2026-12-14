@@ -111,7 +111,7 @@ func rejectedTokenHint(err error) string {
 		source = apiErr.TokenSource
 	}
 	if strings.HasPrefix(source, "$") {
-		return "the token from " + source + " was rejected by " + host + ": unset it (glcli then reads glab's config) or replace it; `glcli auth status` shows where each token comes from"
+		return "the token from " + source + " was rejected by " + host + ": unset it (glcli then reads glab's config, once neither $GLCLI_TOKEN nor $GITLAB_TOKEN is set) or replace it; `glcli auth status` shows where each token comes from"
 	}
 	return "the token was rejected: run `glab auth login --hostname " + host + "` (glcli reads glab's config), or `glcli auth status`"
 }
