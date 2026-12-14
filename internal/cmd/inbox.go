@@ -10,7 +10,6 @@ import (
 
 	"github.com/maelvls/glcli/internal/cli"
 	"github.com/maelvls/glcli/internal/inbox"
-	"github.com/maelvls/glcli/internal/mr"
 )
 
 type inboxFlags struct {
@@ -19,6 +18,7 @@ type inboxFlags struct {
 	roles   []string
 	maxBody int
 	ignore  []string
+	include []string
 }
 
 var validRoles = []string{"review", "authored", "todo"}
@@ -35,6 +35,7 @@ func addInboxFlags(cmd *cobra.Command, f *inboxFlags) {
 	cmd.Flags().StringSliceVar(&f.roles, "role", validRoles, "Sources: review (MRs I review), authored (MRs I opened), todo (my to-do items)")
 	cmd.Flags().IntVar(&f.maxBody, "max-body-chars", 500, "Cut to-do bodies after this many characters (0: no limit)")
 	cmd.Flags().StringSliceVar(&f.ignore, "ignore-author", nil, "Usernames whose comments do not count (bots are already left out); repeatable")
+	cmd.Flags().StringSliceVar(&f.include, "include-author", nil, includeAuthorUsage)
 }
 
 type inboxResult struct {
@@ -65,10 +66,7 @@ func collectInbox(ctx context.Context, rt *cli.Runtime, f inboxFlags) (*inboxRes
 	if err != nil {
 		return nil, nil, err
 	}
-	people := mr.People{Me: me, Ignore: map[string]bool{}}
-	for _, u := range f.ignore {
-		people.Ignore[strings.TrimPrefix(u, "@")] = true
-	}
+	people := newPeople(me, f.ignore, f.include)
 	checkedAt := rt.Now().Round(0).Truncate(time.Second)
 	res, err := inbox.Collect(ctx, c, inbox.Options{
 		Host:   host,
@@ -114,8 +112,11 @@ or the default one), newest first:
   review    open merge requests where I am a reviewer, with the reasons:
             review_requested (never reviewed, or review requested again
             after my last action), new_commits (pushed after my last
-            comment, and not approved by me), new_replies (in a thread I
-            took part in, or mentioning me, after my last comment)
+            comment, and not approved by me; on GitLab 18.2 or newer, a
+            rebase that keeps the patch ID of the changes does not count,
+            and "at" is when the change I have not seen arrived; on older
+            ones every push counts), new_replies (in a thread I took part
+            in, or mentioning me, after my last comment)
   authored  my open merge requests: new_comments (after my last comment
             or push), pipeline_failed, needs_rebase (the merge check
             NEED_REBASE fails: the target branch moved and the project

@@ -24,7 +24,7 @@ type Snapshot struct {
 	Discussions []gitlab.Discussion
 	// DiscussionsTruncated is true when there were more than maxPages pages.
 	DiscussionsTruncated bool
-	// Versions are the diff versions, newest first (first page only).
+	// Versions are the diff versions, newest first (the newest 100 only).
 	Versions []gitlab.Version
 	// PipelineIsHead is true when MR.HeadPipeline ran on the head commit:
 	// on MR.SHA itself, or on a merged-results or merge-train commit
@@ -163,7 +163,7 @@ func fetchOnce(ctx context.Context, c *gitlab.Client, r ref.MR, o FetchOptions) 
 		return err
 	})
 	run(3, func() error {
-		return c.Get(ctx, base+"/versions", url.Values{"per_page": {"20"}}, &s.Versions)
+		return c.Get(ctx, base+"/versions", url.Values{"per_page": {"100"}}, &s.Versions)
 	})
 	wg.Wait()
 	for _, err := range errs {
@@ -202,12 +202,23 @@ func projectPath(m gitlab.MergeRequest) string {
 type People struct {
 	Me     string
 	Ignore map[string]bool
+	// Include are usernames that count although they look like bots, such
+	// as a reviewer that runs under a service account. The keys of Ignore
+	// and Include are lowercase.
+	Include map[string]bool
 }
 
-// Human reports whether u is a person other than me, not a bot and not
+// Human reports whether u is a person other than me, not ignored, and
+// not a bot unless included. An author both included and ignored is
 // ignored.
 func (p People) Human(u gitlab.User) bool {
-	return u.Username != p.Me && !gitlab.IsBot(u.Username) && !p.Ignore[u.Username]
+	// GitLab usernames ignore case: the keys of Ignore and Include are
+	// lowercase (see newPeople).
+	name := strings.ToLower(u.Username)
+	if u.Username == p.Me || p.Ignore[name] {
+		return false
+	}
+	return p.Include[name] || !gitlab.IsBot(u.Username)
 }
 
 // ApprovedBy lists who approved.
