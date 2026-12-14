@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/maelvls/glcli/internal/gitlab"
 )
@@ -62,15 +63,23 @@ func fetchChecks(ctx context.Context, c *gitlab.Client, project string, iid int)
 	return data.Project.MergeRequest.MergeabilityChecks, true, nil
 }
 
-// mergeMethods caches the merge method of projects (host/id: method).
+// mergeMethods caches the merge method of projects (host/id), for
+// mergeMethodTTL: a watch sees a change of setting soon enough.
 var mergeMethods sync.Map
+
+type cachedMethod struct {
+	method string
+	at     time.Time
+}
+
+const mergeMethodTTL = 10 * time.Minute
 
 // mergeMethod returns the merge method of a project: merge,
 // rebase_merge or ff.
 func mergeMethod(ctx context.Context, c *gitlab.Client, projectID int) (string, error) {
 	key := c.Host.Name + "/" + strconv.Itoa(projectID)
-	if m, ok := mergeMethods.Load(key); ok {
-		return m.(string), nil
+	if m, ok := mergeMethods.Load(key); ok && time.Since(m.(cachedMethod).at) < mergeMethodTTL {
+		return m.(cachedMethod).method, nil
 	}
 	var p struct {
 		MergeMethod string `json:"merge_method"`
@@ -78,7 +87,7 @@ func mergeMethod(ctx context.Context, c *gitlab.Client, projectID int) (string, 
 	if err := c.Get(ctx, "projects/"+strconv.Itoa(projectID), nil, &p); err != nil {
 		return "", err
 	}
-	mergeMethods.Store(key, p.MergeMethod)
+	mergeMethods.Store(key, cachedMethod{p.MergeMethod, time.Now()})
 	return p.MergeMethod, nil
 }
 

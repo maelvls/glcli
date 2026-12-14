@@ -323,16 +323,26 @@ the cursor, so a resumed watch does not print it again.`,
 			}
 			// GitLab paths ignore case: Group/Project!1 is group/project!1.
 			name := strings.ToLower(r.Host + "/" + r.String())
-			path := ""
+			path, legacyPath := "", ""
 			if !noState {
 				if path, err = state.Path("mr", name, stateKey(on), strconv.FormatBool(includeMine), stateKey(ignore)); err != nil {
 					return endWatch(rt, err)
+				}
+				// Before merge_checks, the default --on was mr wait's: an
+				// unchanged command resumes from that state file once.
+				if !cmd.Flags().Changed("on") {
+					if legacyPath, err = state.Path("mr", name, stateKey(mr.DefaultTriggers), strconv.FormatBool(includeMine), stateKey(ignore)); err != nil {
+						return endWatch(rt, err)
+					}
 				}
 			}
 			fromState := false
 			if !haveCursor && path != "" {
 				var st mrWatchState
 				ok, err := state.Load(path, &st)
+				if err == nil && !ok && legacyPath != "" {
+					ok, err = state.Load(legacyPath, &st)
+				}
 				if err == nil && ok {
 					prev, err = mr.DecodeCursor(st.Cursor)
 				}
