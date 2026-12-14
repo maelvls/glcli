@@ -289,7 +289,7 @@ A merge_checks line: {"kind":"merge_checks", "ref", "at", "failing":
 [...], "added": [...], "cleared": [...], "url"}, with GitLab's check
 identifiers (NEED_REBASE, CONFLICT, CI_MUST_PASS, DISCUSSIONS_NOT_RESOLVED,
 NOT_APPROVED, DRAFT_STATUS, ...). failing is every check failing now
-([] when none: mergeable), added those that started failing, cleared those
+(left out when none: nothing blocks the merge), added those that started failing, cleared those
 that passed. "at" is when the change was seen. The failing set is kept in
 the cursor, so a resumed watch does not print it again. A watch that
 starts from now (no state file, no --cursor) first prints the checks
@@ -369,29 +369,12 @@ already failing, all in added, if any.`,
 				warned warningsOnce
 			)
 			looked := false
-			// announce: a watch that starts from now prints the merge checks
-			// already failing, once they are known (GitLab may still be
-			// checking on the first look), so that an MR already behind is
-			// not silent until its checks change again.
-			var (
-				announce bool
-				s        *mr.Snapshot
-			)
-			announceChecks := func() error {
-				if !announce {
-					return nil
-				}
-				failing, ok := s.Blocked()
-				if !ok {
-					return nil
-				}
-				announce = false
-				if len(failing) == 0 {
-					return nil
-				}
-				at := s.FetchedAt.UTC().Round(time.Second)
-				return printLine(rt, mr.Line{Kind: "merge_checks", Ref: s.Ref.String(), At: &at, Failing: &failing, Added: failing, URL: s.MR.WebURL})
-			}
+			// announce: a watch that starts from now (or resumes from a
+			// state file saved before the checks were ever known) prints
+			// the merge checks already failing, once they are known (GitLab
+			// may still be checking on the first look), so that an MR
+			// already behind is not silent until its checks change again.
+			announce := fromState && !prev.Checked && slices.Contains(on, "merge_checks")
 			err = rt.Watch(ctx, interval, func() error {
 				if m == nil {
 					mc, err := openMR(ctx, rt, args[0], ignore)
@@ -400,8 +383,8 @@ already failing, all in added, if any.`,
 					}
 					m, d = mc, &mr.Differ{Client: mc.client, People: mc.people, MaxBodyChars: 0}
 				}
-				var err error
-				if s, err = mr.Fetch(ctx, m.client, m.ref); err != nil {
+				s, err := mr.Fetch(ctx, m.client, m.ref)
+				if err != nil {
 					return err
 				}
 				warnTruncated(rt, s)
@@ -424,8 +407,14 @@ already failing, all in added, if any.`,
 					}
 					prev, haveCursor, looked = mr.NewCursor(s), true, true
 					announce = slices.Contains(on, "merge_checks")
-					if err := announceChecks(); err != nil {
-						return err
+					if announce && prev.Checked {
+						announce = false
+						if failing := prev.Blocked; len(failing) > 0 {
+							at := s.FetchedAt.UTC().Round(time.Second)
+							if err := printLine(rt, mr.Line{Kind: "merge_checks", Ref: s.Ref.String(), At: &at, Failing: &failing, Added: failing, URL: s.MR.WebURL}); err != nil {
+								return err
+							}
+						}
 					}
 					save(prev)
 					if final {
@@ -444,8 +433,13 @@ already failing, all in added, if any.`,
 				if s.Unsettled {
 					return nil // a push is landing: look again next time
 				}
-				if err := announceChecks(); err != nil {
-					return err
+				if announce && !prev.Checked {
+					// The checks are known for the first time: against none
+					// failing, they all come as added, sorted with the other
+					// events, and not lost if this look fails.
+					if _, ok := s.Blocked(); ok {
+						prev.Checked, prev.Blocked, announce = true, nil, false
+					}
 				}
 				events, err := d.Events(ctx, prev, s)
 				if err != nil {
