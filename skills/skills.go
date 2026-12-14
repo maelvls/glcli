@@ -243,12 +243,24 @@ func sameFiles(fsys fs.FS, name, dest string) (bool, error) {
 }
 
 // readFiles returns the content of every file of fsys by path. A skill is
-// a few small text files.
+// a few small text files. Like go:embed, it leaves out the files and
+// directories whose name starts with "." or "_" (a .DS_Store, an editor's
+// swap file): the embedded skill can never have them, so they must not make
+// an installed one differ.
 func readFiles(fsys fs.FS) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
+		}
+		if p != "." && (strings.HasPrefix(d.Name(), ".") || strings.HasPrefix(d.Name(), "_")) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
 		}
 		data, err := fs.ReadFile(fsys, p)
 		files[p] = data

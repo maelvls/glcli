@@ -32,6 +32,18 @@ func TestInstallComparesASkippedSkill(t *testing.T) {
 			reason: "already installed, identical to this glcli's",
 		},
 		{
+			// go:embed never ships these: a .DS_Store or a swap file
+			// does not make the skill differ.
+			name: "hidden files more",
+			change: func(t *testing.T, skill string) {
+				write(t, filepath.Join(skill, ".DS_Store"), "finder")
+				mkdir(t, filepath.Join(skill, ".git"))
+				write(t, filepath.Join(skill, ".git", "HEAD"), "ref")
+				write(t, filepath.Join(skill, "references", "_draft.md"), "draft")
+			},
+			reason: "already installed, identical to this glcli's",
+		},
+		{
 			// Same length: only the bytes tell.
 			name: "a changed byte",
 			change: func(t *testing.T, skill string) {
