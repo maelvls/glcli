@@ -75,7 +75,7 @@ func TestGroupUnknownCommandExits2(t *testing.T) {
 
 func TestGroupUnknownCommandMessage(t *testing.T) {
 	for want, args := range map[string][]string{
-		`glcli: unknown command "list" for "glcli mr": use discussions, get or wait (see glcli mr --help)`:                       {"mr", "list"},
+		`glcli: unknown command "list" for "glcli mr": use discussions, get, wait or watch (see glcli mr --help)`:                       {"mr", "list"},
 		`glcli: unknown command "bogus" for "glcli pipeline": use get or wait (see glcli pipeline --help)`:                       {"pipeline", "bogus"},
 		`glcli: unknown command "bogus" for "glcli auth": use status or test (see glcli auth --help)`:                            {"auth", "bogus"},
 		`glcli: unknown command "nope" for "glcli skills": use install or list (see glcli skills --help)`:                        {"skills", "nope"},
