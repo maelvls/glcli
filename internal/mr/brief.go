@@ -29,9 +29,14 @@ type Line struct {
 	Body         string `json:"body,omitempty"`
 	// state
 	State string `json:"state,omitempty"`
-	// pipeline
+	// pipeline, merge_checks (GitLab's detailed_merge_status)
 	Status string `json:"status,omitempty"`
-	URL    string `json:"url"`
+	// merge_checks: blocked is false when the checks cleared (why empty)
+	Blocked     *bool    `json:"blocked,omitempty"`
+	Why         []string `json:"why,omitempty"`
+	MergeMethod string   `json:"merge_method,omitempty"`
+	Behind      *int     `json:"behind,omitempty"`
+	URL         string   `json:"url"`
 }
 
 // Brief cuts an event down to a notification: comment bodies are cut
@@ -66,6 +71,11 @@ func Brief(e Event, ref, mrURL string, maxChars int) Line {
 	case "pipeline":
 		if p := e.Pipeline; p != nil {
 			l.Status, l.SHA, l.URL = p.Status, short(p.SHA), p.URL
+		}
+	case "merge_checks":
+		if c := e.MergeChecks; c != nil {
+			blocked := c.Blocked
+			l.Blocked, l.Why, l.MergeMethod, l.Behind, l.Status = &blocked, c.Why, c.MergeMethod, c.Behind, c.Status
 		}
 	}
 	return l

@@ -146,9 +146,17 @@ state when the command starts. Kinds of events, selected with --on:
   approval  an approval given or withdrawn
   state     merged, closed or reopened
   pipeline  the head pipeline reaching a final status
+  merge_checks
+            the merge request becoming unmergeable for a reason only its
+            author can fix, the reasons changing, or clearing again
+            ("blocked": false): "why" lists behind_ff (the target branch
+            moved on a fast-forward or semi-linear project), conflict,
+            need_rebase; with merge_method, behind (commits of the target
+            the source lacks) and status (detailed_merge_status, which
+            shows only the first failing check)
 
---on defaults to push,comment,thread,approval,state. What I did myself
-(my push, my approval, my resolve) does not end the wait unless
+--on defaults to push,comment,thread,approval,state,merge_checks. What I
+did myself (my push, my approval, my resolve) does not end the wait unless
 --include-mine. Every event since the cursor is printed, including those
 that did not end the wait, each with its "kind".
 

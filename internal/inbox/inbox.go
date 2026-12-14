@@ -26,7 +26,8 @@ type Item struct {
 	Kind string `json:"kind"`
 	// Reasons say why it waits on me: review_requested, new_commits,
 	// new_replies (in my threads, or mentioning me), new_comments (on my
-	// merge request), pipeline_failed, ready_to_merge, and
+	// merge request), pipeline_failed, ready_to_merge, needs_rebase (my
+	// merge request is behind its fast-forward target or conflicts), and
 	// todo:<action> (todo:mentioned, todo:directly_addressed, ...).
 	Reasons []string `json:"reasons,omitempty"`
 	Ref     string   `json:"ref"`
@@ -40,7 +41,9 @@ type Item struct {
 	Unresolved   int       `json:"unresolved_threads,omitempty"`
 	Pipeline     string    `json:"pipeline,omitempty"`
 	MergeStatus  string    `json:"merge_status,omitempty"`
-	TodoIDs      []int     `json:"todo_ids,omitempty"`
+	// Blockers say why needs_rebase: behind_ff, conflict, need_rebase.
+	Blockers []string `json:"blockers,omitempty"`
+	TodoIDs  []int    `json:"todo_ids,omitempty"`
 	// Body is the text of the to-do item (the comment that mentioned me).
 	Body string `json:"body,omitempty"`
 	// myLast is my last comment, approval or push on the merge request:
@@ -292,6 +295,16 @@ func authoredItem(s *mr.Snapshot, p mr.People) Item {
 	}
 	if hp := s.MR.HeadPipeline; hp != nil && hp.Status == "failed" && s.PipelineIsHead {
 		it.add("pipeline_failed", hp.UpdatedAt)
+	}
+	if b := s.Blockers(); len(b) > 0 {
+		// GitLab gives no time for the target branch moving: it does not
+		// move "at", and is printed once by inbox watch as a new reason.
+		it.Blockers = b
+		if len(it.Reasons) == 0 {
+			it.add("needs_rebase", it.At)
+		} else {
+			it.Reasons = append(it.Reasons, "needs_rebase")
+		}
 	}
 	if s.MR.DetailedMergeStatus == "mergeable" && !s.MR.Draft {
 		// When it became mergeable: the last approval or the head

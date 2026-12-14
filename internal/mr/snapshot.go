@@ -32,6 +32,9 @@ type Snapshot struct {
 	// request and its newest version disagree on the head) even after
 	// retrying: the snapshot mixes both sides of the push.
 	Unsettled bool
+	// MergeMethod is the project's merge method (merge, rebase_merge,
+	// ff), "" when it could not be read.
+	MergeMethod string
 }
 
 // ID identifies the merge request across projects: "project_id!iid".
@@ -69,7 +72,65 @@ func Fetch(ctx context.Context, c *gitlab.Client, r ref.MR) (*Snapshot, error) {
 		return nil, err
 	}
 	s.PipelineIsHead = isHead
+	if s.MergeMethod, err = MergeMethod(ctx, c, s.MR.ProjectID); err != nil {
+		return nil, err
+	}
 	return s, nil
+}
+
+// mergeMethods caches the merge method of each project: it hardly ever
+// changes, and every look at a merge request needs it.
+var mergeMethods sync.Map
+
+// MergeMethod returns the merge method of a project (merge, rebase_merge,
+// ff). A project that cannot be read gives "" (and is asked again next
+// time); only a transient error is returned.
+func MergeMethod(ctx context.Context, c *gitlab.Client, projectID int) (string, error) {
+	key := c.Host.Name + "/" + strconv.Itoa(projectID)
+	if m, ok := mergeMethods.Load(key); ok {
+		return m.(string), nil
+	}
+	var p struct {
+		MergeMethod string `json:"merge_method"`
+	}
+	if err := c.Get(ctx, "projects/"+strconv.Itoa(projectID), nil, &p); err != nil {
+		if gitlab.IsTransient(err) {
+			return "", err
+		}
+		return "", nil
+	}
+	mergeMethods.Store(key, p.MergeMethod)
+	return p.MergeMethod, nil
+}
+
+// Blockers are the merge checks that fail for a reason only the author
+// can fix, in this order:
+//
+//	behind_ff    the target branch moved and the project only merges
+//	             fast-forward (ff, rebase_merge): "Fast forward merge is not
+//	             possible. Please rebase."
+//	conflict     the changes conflict with the target branch
+//	need_rebase  GitLab's detailed_merge_status says so
+//
+// GitLab's detailed_merge_status names only the first failing check
+// (not_approved hides need_rebase), hence the first two. Nil unless the
+// merge request is open.
+func (s *Snapshot) Blockers() []string {
+	m := s.MR
+	if m.State != "opened" {
+		return nil
+	}
+	var out []string
+	if (s.MergeMethod == "ff" || s.MergeMethod == "rebase_merge") && m.DivergedCommitsCount != nil && *m.DivergedCommitsCount > 0 {
+		out = append(out, "behind_ff")
+	}
+	if m.HasConflicts || m.DetailedMergeStatus == "conflict" {
+		out = append(out, "conflict")
+	}
+	if m.DetailedMergeStatus == "need_rebase" {
+		out = append(out, "need_rebase")
+	}
+	return out
 }
 
 // mergeParents caches the parents of merged-results commits, which never
@@ -116,7 +177,9 @@ func fetchOnce(ctx context.Context, c *gitlab.Client, r ref.MR) (*Snapshot, erro
 		wg.Add(1)
 		go func() { defer wg.Done(); errs[i] = f() }()
 	}
-	run(0, func() error { return c.Get(ctx, base, nil, &s.MR) })
+	run(0, func() error {
+		return c.Get(ctx, base, url.Values{"include_diverged_commits_count": {"true"}}, &s.MR)
+	})
 	run(1, func() error { return c.Get(ctx, base+"/approvals", nil, &s.Approvals) })
 	run(2, func() error {
 		var err error

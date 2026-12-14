@@ -36,23 +36,26 @@ type PipelineRef struct {
 // MergeRequest is GET /projects/:id/merge_requests/:iid (and the items of
 // the list endpoints, which lack head_pipeline).
 type MergeRequest struct {
-	ID                    int                   `json:"id"`
-	IID                   int                   `json:"iid"`
-	ProjectID             int                   `json:"project_id"`
-	Title                 string                `json:"title"`
-	Description           string                `json:"description"`
-	State                 string                `json:"state"`
-	Draft                 bool                  `json:"draft"`
-	Author                User                  `json:"author"`
-	Reviewers             []User                `json:"reviewers"`
-	Assignees             []User                `json:"assignees"`
-	SourceBranch          string                `json:"source_branch"`
-	TargetBranch          string                `json:"target_branch"`
-	SHA                   string                `json:"sha"`
-	MergeCommitSHA        string                `json:"merge_commit_sha"`
-	SquashCommitSHA       string                `json:"squash_commit_sha"`
-	DetailedMergeStatus   string                `json:"detailed_merge_status"`
-	HasConflicts          bool                  `json:"has_conflicts"`
+	ID                  int    `json:"id"`
+	IID                 int    `json:"iid"`
+	ProjectID           int    `json:"project_id"`
+	Title               string `json:"title"`
+	Description         string `json:"description"`
+	State               string `json:"state"`
+	Draft               bool   `json:"draft"`
+	Author              User   `json:"author"`
+	Reviewers           []User `json:"reviewers"`
+	Assignees           []User `json:"assignees"`
+	SourceBranch        string `json:"source_branch"`
+	TargetBranch        string `json:"target_branch"`
+	SHA                 string `json:"sha"`
+	MergeCommitSHA      string `json:"merge_commit_sha"`
+	SquashCommitSHA     string `json:"squash_commit_sha"`
+	DetailedMergeStatus string `json:"detailed_merge_status"`
+	HasConflicts        bool   `json:"has_conflicts"`
+	// DivergedCommitsCount is how many commits the target branch has that
+	// the source branch lacks: only with include_diverged_commits_count.
+	DivergedCommitsCount  *int                  `json:"diverged_commits_count"`
 	MergeWhenPipelineOK   bool                  `json:"merge_when_pipeline_succeeds"`
 	HeadPipeline          *PipelineRef          `json:"head_pipeline"`
 	WebURL                string                `json:"web_url"`

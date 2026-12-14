@@ -22,8 +22,15 @@ type View struct {
 	PushedAt     *time.Time `json:"pushed_at,omitempty"`
 	// MergeStatus is GitLab's detailed_merge_status (mergeable,
 	// not_approved, ci_still_running, discussions_not_resolved, ...).
-	MergeStatus  string        `json:"merge_status,omitempty"`
-	HasConflicts bool          `json:"has_conflicts,omitempty"`
+	MergeStatus  string `json:"merge_status,omitempty"`
+	HasConflicts bool   `json:"has_conflicts,omitempty"`
+	// Blockers are the failing merge checks only the author can fix:
+	// behind_ff, conflict, need_rebase (see mr watch's merge_checks).
+	Blockers    []string `json:"blockers,omitempty"`
+	MergeMethod string   `json:"merge_method,omitempty"`
+	// Behind is how many commits of the target branch the source branch
+	// lacks.
+	Behind       *int          `json:"behind,omitempty"`
 	AutoMerge    bool          `json:"auto_merge,omitempty"`
 	MergedBy     string        `json:"merged_by,omitempty"`
 	MergedAt     *time.Time    `json:"merged_at,omitempty"`
@@ -95,9 +102,14 @@ func NewView(s *Snapshot, p People, o ViewOptions) View {
 		HeadSHA:      m.SHA,
 		MergeStatus:  m.DetailedMergeStatus,
 		HasConflicts: m.HasConflicts,
+		Blockers:     s.Blockers(),
+		MergeMethod:  s.MergeMethod,
 		AutoMerge:    m.MergeWhenPipelineOK,
 		MergedAt:     m.MergedAt,
 		UpdatedAt:    m.UpdatedAt,
+	}
+	if m.State == "opened" {
+		v.Behind = m.DivergedCommitsCount
 	}
 	if m.State == "merged" {
 		v.MergeSHA = firstNonEmpty(m.SquashCommitSHA, m.MergeCommitSHA, m.SHA)

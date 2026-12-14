@@ -32,6 +32,11 @@ glcli does those once:
 - `mr wait` computes events against a cursor, so nothing that happens
   between two commands is lost, and tells a rebase from a change by
   comparing the patch of the merge request before and after the push.
+- `mr wait` and `mr watch` also report when a merge request becomes
+  unmergeable for a reason only its author can fix (`merge_checks`: the
+  target branch moved on a fast-forward project, a conflict), and when
+  that clears: GitLab's `detailed_merge_status` shows only the first
+  failing check, so `not_approved` hides "please rebase".
 - `inbox` merges the to-do list with the merge requests I review or
   authored, and says why each one waits on me.
 - `pipeline wait` follows trigger jobs into downstream pipelines and
@@ -52,7 +57,9 @@ When the monitor ends after 30 minutes, start the same command again: a
 state file under `~/.local/state/glcli` (one per host or merge request,
 and per filter flags) remembers what was printed, so the new run prints
 only what came after, including what happened in between. The first run
-starts from now (`glcli inbox` lists what already waits). `--since`
+starts from now (`glcli inbox` lists what already waits), except that
+`mr watch` prints at once the failing merge checks of a merge request
+that is already behind its target. `--since`
 (inbox) or `--cursor` (mr) starts from an explicit point instead, and
 `--no-state` neither reads nor writes the state file.
 

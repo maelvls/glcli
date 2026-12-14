@@ -29,13 +29,16 @@ type Cursor struct {
 	Approvers  []string `json:"a,omitempty"`
 	// Pipeline is "id:status" of the head pipeline.
 	Pipeline string `json:"p,omitempty"`
+	// Blockers are the failing merge checks only the author can fix (see
+	// Snapshot.Blockers). A cursor from before they existed has none.
+	Blockers []string `json:"mc,omitempty"`
 }
 
 const idPrefix = 12
 
 // NewCursor captures s.
 func NewCursor(s *Snapshot) Cursor {
-	c := Cursor{MR: s.ID(), SHA: s.MR.SHA, State: s.MR.State, Approvers: s.ApprovedBy()}
+	c := Cursor{MR: s.ID(), SHA: s.MR.SHA, State: s.MR.State, Approvers: s.ApprovedBy(), Blockers: s.Blockers()}
 	// The base only goes with the head when both come from the same push.
 	if len(s.Versions) > 0 && !s.Unsettled {
 		c.Version = s.Versions[0].ID

@@ -231,6 +231,25 @@ type mrWatchState struct {
 	At     time.Time `json:"at"`
 }
 
+// loadLegacyMRState reads the state file that the same mr watch had
+// before merge_checks joined the default --on: when on is that default (or
+// any --on with merge_checks), the file of the same --on without
+// merge_checks.
+func loadLegacyMRState(name string, on []string, includeMine bool, ignore []string, st *mrWatchState) (bool, error) {
+	if !slices.Contains(on, "merge_checks") {
+		return false, nil
+	}
+	old := slices.DeleteFunc(slices.Clone(on), func(t string) bool { return t == "merge_checks" })
+	if len(old) == 0 {
+		return false, nil
+	}
+	path, err := state.Path("mr", name, stateKey(old), strconv.FormatBool(includeMine), stateKey(ignore))
+	if err != nil {
+		return false, nil
+	}
+	return state.Load(path, st)
+}
+
 func newMRWatch(rt *cli.Runtime) *cobra.Command {
 	var (
 		cursor      string
@@ -255,11 +274,19 @@ per event, the events of mr wait (see "glcli mr wait --help"):
   approval  an approval given or withdrawn (kind approved, unapproved)
   state     merged, closed or reopened
   pipeline  the head pipeline reaching a final status
+  merge_checks
+            the merge request becoming unmergeable for a reason only its
+            author can fix, the reasons changing, or clearing again
+            ("blocked": false): "why" lists behind_ff (the target branch
+            moved on a fast-forward or semi-linear project), conflict,
+            need_rebase; with merge_method, behind (commits of the target
+            the source lacks) and status (detailed_merge_status, which
+            shows only the first failing check)
 
---on selects them (default push,comment,thread,approval,state); my own
-actions are left out unless --include-mine. Each line is flushed on its
-own; nothing else goes to stdout. Meant to run under a monitor that turns
-each line into a notification.
+--on selects them (default push,comment,thread,approval,state,
+merge_checks); my own actions are left out unless --include-mine. Each
+line is flushed on its own; nothing else goes to stdout. Meant to run
+under a monitor that turns each line into a notification.
 
 It runs until the merge request is merged or closed: it prints that
 "state" line (whatever --on and --include-mine say) and exits 0. GitLab
@@ -270,12 +297,15 @@ Resuming: the cursor of what was printed is saved in a state file
 (~/.local/state/glcli/mr/, one per merge request and --on/--include-mine/
 --ignore-author), so the same command run again prints only the events
 after the previous run, including those that happened while nothing was
-running. Without a state file (the first run), it starts from now. --cursor
+running. Without a state file (the first run), it starts from now, except
+that failing merge checks are printed at once (they are a state, not an
+event): a merge request already behind its target says so. --cursor
 (from mr get or mr wait) starts from that cursor instead (and then keeps
 the state file up to date); --no-state neither reads nor writes it.
 
 Each line: {kind, ref, at, by, mine, sha, rebase_only, commits, commit,
-discussion_id, reply, thread_mine, file, line, body, state, status, url}
+discussion_id, reply, thread_mine, file, line, body, state, status,
+blocked, why, merge_method, behind, url}
 (only the fields of its kind), with bodies cut after --max-chars. url is
 the comment, the thread, the compare view of a push, the pipeline, or the
 merge request.`,
@@ -320,6 +350,12 @@ merge request.`,
 			if !haveCursor && path != "" {
 				var st mrWatchState
 				ok, err := state.Load(path, &st)
+				if err == nil && !ok {
+					// The state file of the same watch before merge_checks
+					// joined --on: its cursor has no blockers, so the
+					// current ones, if any, are printed once.
+					ok, err = loadLegacyMRState(name, on, includeMine, ignore, &st)
+				}
 				if err == nil && ok {
 					prev, err = mr.DecodeCursor(st.Cursor)
 				}
@@ -375,6 +411,13 @@ merge request.`,
 						return nil // a push is landing: start once it has
 					}
 					prev, haveCursor, looked = mr.NewCursor(s), true, true
+					// Unlike events, failing merge checks are a state: a
+					// merge request already behind its target is said so.
+					if e, ok := mr.MergeChecksEvent(nil, s); ok && slices.Contains(on, e.Trigger()) {
+						if err := printLine(rt, mr.Brief(e, s.Ref.String(), s.MR.WebURL, maxChars)); err != nil {
+							return err
+						}
+					}
 					save(prev)
 					if final {
 						rt.Notef("the merge request is already %s: nothing more will happen to it", s.MR.State)

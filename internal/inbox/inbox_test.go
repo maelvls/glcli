@@ -78,6 +78,28 @@ func TestAuthoredReasons(t *testing.T) {
 	}
 }
 
+func TestAuthoredNeedsRebase(t *testing.T) {
+	behind := 3
+	s := snap("me")
+	s.MergeMethod, s.MR.DivergedCommitsCount, s.MR.DetailedMergeStatus, s.MR.UpdatedAt = "ff", &behind, "not_approved", at(9)
+	got := authoredItem(s, me)
+	if !slices.Equal(got.Reasons, []string{"needs_rebase"}) || !slices.Equal(got.Blockers, []string{"behind_ff"}) || !got.At.Equal(at(9)) {
+		t.Errorf("alone: %+v", got)
+	}
+	// With another reason, it does not move "at".
+	s = snap("me", note(2, "alice", 3, "looks wrong", false))
+	s.MergeMethod, s.MR.DivergedCommitsCount, s.MR.UpdatedAt = "ff", &behind, at(50)
+	got = authoredItem(s, me)
+	if !slices.Equal(got.Reasons, []string{"new_comments", "needs_rebase"}) || !got.At.Equal(at(3)) {
+		t.Errorf("with a comment: %+v", got)
+	}
+	// Not for merge requests I review.
+	s.MR.Author.Username = "bob"
+	if got := reviewItem(s, me); slices.Contains(got.Reasons, "needs_rebase") {
+		t.Errorf("review: %+v", got.Reasons)
+	}
+}
+
 func TestMentions(t *testing.T) {
 	tests := map[string]bool{
 		"@me":                true,

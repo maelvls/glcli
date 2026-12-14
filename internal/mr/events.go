@@ -15,7 +15,7 @@ import (
 // Event is one thing that happened to a merge request since a cursor.
 type Event struct {
 	// Kind is one of push, comment, resolved, unresolved, approved,
-	// unapproved, state, pipeline.
+	// unapproved, state, pipeline, merge_checks.
 	Kind string     `json:"kind"`
 	At   *time.Time `json:"at,omitempty"`
 	// By is who did it, when known.
@@ -47,6 +47,42 @@ type Event struct {
 	// pipeline
 	Pipeline       *PipelineView `json:"pipeline,omitempty"`
 	PreviousStatus string        `json:"previous_status,omitempty"`
+	// merge_checks
+	MergeChecks *MergeChecksView `json:"merge_checks,omitempty"`
+}
+
+// MergeChecksView is a change in the failing merge checks that only the
+// author can fix: they appeared, changed, or cleared (Why empty).
+type MergeChecksView struct {
+	// Blocked is true when Why is not empty.
+	Blocked bool `json:"blocked"`
+	// Why are the failing checks: behind_ff, conflict, need_rebase.
+	Why         []string `json:"why"`
+	PreviousWhy []string `json:"previous_why,omitempty"`
+	MergeMethod string   `json:"merge_method,omitempty"`
+	// Behind is how many commits of the target branch the source branch
+	// lacks.
+	Behind *int `json:"behind,omitempty"`
+	// Status is GitLab's detailed_merge_status.
+	Status string `json:"status,omitempty"`
+}
+
+// MergeChecksEvent is the merge_checks event from the blockers prev to
+// those of s, if they differ. Only while the merge request is open: a
+// merge or a close clears them, and the state event says so.
+func MergeChecksEvent(prev []string, s *Snapshot) (Event, bool) {
+	cur := s.Blockers()
+	if s.MR.State != "opened" || slices.Equal(prev, cur) {
+		return Event{}, false
+	}
+	why := cur
+	if why == nil {
+		why = []string{}
+	}
+	return Event{Kind: "merge_checks", MergeChecks: &MergeChecksView{
+		Blocked: len(cur) > 0, Why: why, PreviousWhy: prev,
+		MergeMethod: s.MergeMethod, Behind: s.MR.DivergedCommitsCount, Status: s.MR.DetailedMergeStatus,
+	}}, true
 }
 
 // CommitView is a commit of a push.
@@ -98,11 +134,13 @@ func (e Event) Trigger() string {
 }
 
 // Triggers are the valid --on values.
-var Triggers = []string{"push", "rebase", "comment", "thread", "approval", "state", "pipeline"}
+var Triggers = []string{"push", "rebase", "comment", "thread", "approval", "state", "pipeline", "merge_checks"}
 
 // DefaultTriggers is --on's default: what someone else did that calls for
-// a look. Rebase-only pushes and pipelines are left out.
-var DefaultTriggers = []string{"push", "comment", "thread", "approval", "state"}
+// a look, and the merge request becoming unmergeable (or mergeable again)
+// for a reason only its author can fix. Rebase-only pushes and pipelines
+// are left out.
+var DefaultTriggers = []string{"push", "comment", "thread", "approval", "state", "merge_checks"}
 
 // Differ computes the events between a cursor and a snapshot. It caches
 // the patch hash of each diff version, so polling is cheap.
@@ -269,6 +307,12 @@ func (d *Differ) Events(ctx context.Context, prev Cursor, s *Snapshot) ([]Event,
 			}
 			events = append(events, e)
 		}
+	}
+
+	// Failing merge checks only the author can fix (the target branch
+	// moved, a conflict): appeared, changed or cleared.
+	if e, ok := MergeChecksEvent(prev.Blockers, s); ok {
+		events = append(events, e)
 	}
 
 	sort.SliceStable(events, func(i, j int) bool {
