@@ -1118,3 +1118,87 @@ func TestPipelineWaitTimeoutWhenGitLabNeverAnswers(t *testing.T) {
 		t.Errorf("want timed_out, running and no sha, got %s", e.stdout.String())
 	}
 }
+
+// The unconfirmed head pipeline waited on disappears, on the same commit:
+// GitLab gets the whole --create-timeout again, as for a confirmed one.
+func TestPipelineWaitCreateTimeoutRestartsWhenTheUnconfirmedPipelineIsGone(t *testing.T) {
+	var (
+		e     *waitEnv
+		start time.Time
+		gone  time.Time
+	)
+	merged := mergedResultsPipeline(func() string { return "running" }, func() bool { return false })
+	e = newWaitEnv(t, func(path string) (string, int) {
+		now := e.clock.peek()
+		if now.Sub(start) < 4*time.Minute {
+			return merged(path)
+		}
+		if gone.IsZero() {
+			gone = now
+		}
+		return noPipelineAnswers(path)
+	})
+	start = e.clock.peek()
+	code, out := e.wait(t, "--create-timeout", "2m")
+	if code != 0 || string(out["no_pipeline"]) != "true" {
+		t.Fatalf("exit %d, want no_pipeline, got %s (stderr: %s)", code, e.stdout.String(), e.stderr.String())
+	}
+	if !strings.Contains(e.stderr.String(), "cannot confirm that pipeline 7") || gone.IsZero() {
+		t.Fatalf("the test must have waited on the unconfirmed pipeline, then lost it (stderr: %s)", e.stderr.String())
+	}
+	if waited := e.clock.peek().Sub(gone); waited < 2*time.Minute {
+		t.Errorf("gave up %s after the unconfirmed pipeline was gone, before --create-timeout", waited)
+	}
+}
+
+// The machine sleeps past both --timeout and --create-timeout: --timeout
+// came first, so the result is timed_out, not no_pipeline.
+func TestPipelineWaitSleepPastBothTimeouts(t *testing.T) {
+	var e *waitEnv
+	asked := 0
+	e = newWaitEnv(t, func(path string) (string, int) {
+		if path == waitMR {
+			if asked++; asked == 2 {
+				e.clock.add(3 * time.Minute)
+			}
+		}
+		return noPipelineAnswers(path)
+	})
+	code, out := e.wait(t, "--timeout", "1m", "--create-timeout", "2m")
+	if code != 0 || string(out["timed_out"]) != "true" {
+		t.Fatalf("exit %d, want timed_out, got %s (stderr: %s)", code, e.stdout.String(), e.stderr.String())
+	}
+	if _, ok := out["no_pipeline"]; ok {
+		t.Errorf("no_pipeline and timed_out must not both be set: %s", e.stdout.String())
+	}
+}
+
+// The merge request cannot be read from some point until --timeout (it may
+// have a new head), and the pipeline waited on finishes meanwhile: the
+// result stays timed out.
+func TestPipelineWaitTimeoutWhileTheMergeRequestCannotBeRead(t *testing.T) {
+	var (
+		e     *waitEnv
+		start time.Time
+	)
+	pl := onePipeline(func() string {
+		if e.clock.peek().Sub(start) < time.Minute {
+			return "running"
+		}
+		return "success"
+	})
+	e = newWaitEnv(t, func(path string) (string, int) {
+		if path == waitMR && e.clock.peek().Sub(start) >= 30*time.Second {
+			return outage, 500
+		}
+		return pl(path)
+	})
+	start = e.clock.peek()
+	code, out := e.wait(t, "--timeout", "2m")
+	if code != 0 || string(out["timed_out"]) != "true" {
+		t.Fatalf("exit %d, want timed_out, got %s (stderr: %s)", code, e.stdout.String(), e.stderr.String())
+	}
+	if !strings.Contains(string(out["hints"]), "may no longer be the pipeline of its head commit") {
+		t.Errorf("want a hint that the merge request could not be read, got %s", e.stdout.String())
+	}
+}

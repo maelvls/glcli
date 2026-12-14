@@ -295,6 +295,7 @@ pipeline), 1 on error, 130 when interrupted.`,
 				// head pipeline, which GitLab cannot tie to the commit.
 				unconfirmed bool
 			)
+			pollStart := rt.Now().Round(0)
 			timedOut, err := rt.Poll(ctx, w.interval, w.timeout, func() (bool, error) {
 				if err := t.resolve(ctx, f.sha); err != nil {
 					failing = true
@@ -312,8 +313,11 @@ pipeline), 1 on error, 130 when interrupted.`,
 				}
 				answered, failing = now, false
 				if t.id == 0 {
-					if createSince.IsZero() || createSHA != t.sha {
-						createSHA, createSince = t.sha, now
+					// The unconfirmed head pipeline waited on is gone: GitLab
+					// gets the whole period again, as for a confirmed one.
+					gone := unconfirmed && t.unconfirmed == 0
+					if createSince.IsZero() || createSHA != t.sha || gone {
+						createSHA, createSince, unconfirmed = t.sha, now, false
 						if createTimeout > 0 {
 							rt.Notef("no pipeline for %s yet: waiting up to %s for GitLab to create it (--create-timeout)", t.sha, createTimeout)
 						} else {
@@ -322,6 +326,10 @@ pipeline), 1 on error, 130 when interrupted.`,
 					}
 					switch {
 					case createTimeout == 0 || now.Sub(createSince) < createTimeout:
+						return false, nil
+					case w.timeout > 0 && createSince.Add(createTimeout).After(pollStart.Add(w.timeout)):
+						// Both have passed (the machine slept): --timeout
+						// came first, and Poll says so.
 						return false, nil
 					case t.unconfirmed == 0:
 						noPipeline = true
@@ -387,12 +395,21 @@ pipeline), 1 on error, 130 when interrupted.`,
 			if timedOut {
 				// The current state, with the jobs that have failed so far.
 				r, err := pipeline.Collect(ctx, t.client, t.project, t.id, f.options())
+				if ctx.Err() != nil {
+					// Interrupted: exit 130, as during the polls.
+					return ctx.Err()
+				}
 				switch {
 				case err == nil:
-					// It may have finished just now.
-					last, timedOut = r, r.Running
-					if timedOut {
+					// It may have finished just now. Unless the merge
+					// request could not be read at the last poll: it may
+					// have a new head, so this pipeline is not the answer.
+					last, timedOut = r, r.Running || failing
+					switch {
+					case r.Running:
 						rt.Hintf("The pipeline was still running after %s: run the same command again to keep waiting.", w.timeout)
+					case failing:
+						rt.Hintf("The merge request could not be read when the wait ended after %s (--timeout), so pipeline %d may no longer be the pipeline of its head commit: run the same command again.", w.timeout, t.id)
 					}
 				case last == nil:
 					// GitLab named this pipeline and never let it be read.
