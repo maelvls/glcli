@@ -15,7 +15,7 @@ import (
 // Event is one thing that happened to a merge request since a cursor.
 type Event struct {
 	// Kind is one of push, comment, resolved, unresolved, approved,
-	// unapproved, state, pipeline.
+	// unapproved, state, pipeline, merge_checks.
 	Kind string     `json:"kind"`
 	At   *time.Time `json:"at,omitempty"`
 	// By is who did it, when known.
@@ -47,6 +47,11 @@ type Event struct {
 	// pipeline
 	Pipeline       *PipelineView `json:"pipeline,omitempty"`
 	PreviousStatus string        `json:"previous_status,omitempty"`
+	// merge_checks: the failing merge checks now (an empty list when
+	// none), those that started failing and those that passed since.
+	Failing *[]string `json:"failing,omitempty"`
+	Added   []string  `json:"added,omitempty"`
+	Cleared []string  `json:"cleared,omitempty"`
 }
 
 // CommitView is a commit of a push.
@@ -98,11 +103,16 @@ func (e Event) Trigger() string {
 }
 
 // Triggers are the valid --on values.
-var Triggers = []string{"push", "rebase", "comment", "thread", "approval", "state", "pipeline"}
+var Triggers = []string{"push", "rebase", "comment", "thread", "approval", "state", "pipeline", "merge_checks"}
 
-// DefaultTriggers is --on's default: what someone else did that calls for
-// a look. Rebase-only pushes and pipelines are left out.
+// DefaultTriggers is the --on default of mr wait: what someone else did
+// that calls for a look. Rebase-only pushes, pipelines and merge checks
+// are left out: each would end a wait that is about people.
 var DefaultTriggers = []string{"push", "comment", "thread", "approval", "state"}
+
+// WatchDefaultTriggers is the --on default of mr watch: a line is cheap,
+// so merge checks are in (the target branch moved: NEED_REBASE).
+var WatchDefaultTriggers = []string{"push", "comment", "thread", "approval", "state", "merge_checks"}
 
 // Differ computes the events between a cursor and a snapshot. It caches
 // the patch hash of each diff version, so polling is cheap.
@@ -265,6 +275,21 @@ func (d *Differ) Events(ctx context.Context, prev Cursor, s *Snapshot) ([]Event,
 			}
 			if !hp.UpdatedAt.IsZero() {
 				t := hp.UpdatedAt
+				e.At = &t
+			}
+			events = append(events, e)
+		}
+	}
+
+	// Merge checks starting or stopping to fail (the target branch moved,
+	// a pipeline finished, a thread was resolved...). GitLab does not say
+	// when: "at" is when this snapshot was taken.
+	if now, ok := s.Blocked(); ok && prev.Checked {
+		added, cleared := diff(prev.Blocked, now), diff(now, prev.Blocked)
+		if len(added) > 0 || len(cleared) > 0 {
+			e := Event{Kind: "merge_checks", Failing: &now, Added: added, Cleared: cleared}
+			if !s.FetchedAt.IsZero() {
+				t := s.FetchedAt.UTC().Round(time.Second)
 				e.At = &t
 			}
 			events = append(events, e)

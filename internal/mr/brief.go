@@ -31,7 +31,11 @@ type Line struct {
 	State string `json:"state,omitempty"`
 	// pipeline
 	Status string `json:"status,omitempty"`
-	URL    string `json:"url"`
+	// merge_checks
+	Failing *[]string `json:"failing,omitempty"`
+	Added   []string  `json:"added,omitempty"`
+	Cleared []string  `json:"cleared,omitempty"`
+	URL     string    `json:"url"`
 }
 
 // Brief cuts an event down to a notification: comment bodies are cut
@@ -67,6 +71,8 @@ func Brief(e Event, ref, mrURL string, maxChars int) Line {
 		if p := e.Pipeline; p != nil {
 			l.Status, l.SHA, l.URL = p.Status, short(p.SHA), p.URL
 		}
+	case "merge_checks":
+		l.Failing, l.Added, l.Cleared = e.Failing, e.Added, e.Cleared
 	}
 	return l
 }
