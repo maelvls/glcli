@@ -38,6 +38,9 @@ type Snapshot struct {
 	// from: "" (not fetched), graphql, or rest (guessed, failing ones only).
 	Checks     []MergeCheck
 	ChecksFrom string
+	// ChecksWarning says why the checks are guessed from REST, or not
+	// known, when GraphQL answered with an error that is worth telling.
+	ChecksWarning string
 	// FetchedAt is when the snapshot was taken.
 	FetchedAt time.Time
 }
@@ -186,17 +189,14 @@ func fetchOnce(ctx context.Context, c *gitlab.Client, r ref.MR, o FetchOptions) 
 		wg.Add(1)
 		go func() { defer wg.Done(); errs[i] = f() }()
 	}
-	var (
-		checks   []MergeCheck
-		checksOK bool
-	)
+	var g graphQLChecks
 	// GraphQL wants the project path: a numeric ID waits for the merge
 	// request, which gives the path.
 	_, numeric := strconv.Atoi(r.Project)
 	byPath := numeric != nil
 	if !o.NoChecks && byPath {
 		run(4, func() (err error) {
-			checks, checksOK, err = fetchChecks(ctx, c, r.Project, r.IID)
+			g, err = fetchChecks(ctx, c, r.Project, r.IID)
 			return err
 		})
 	}
@@ -225,21 +225,18 @@ func fetchOnce(ctx context.Context, c *gitlab.Client, r ref.MR, o FetchOptions) 
 	if o.NoChecks {
 		return s, nil
 	}
-	if !byPath {
+	// By path, GraphQL was asked with the path given, which REST follows
+	// to the project when it was renamed or moved, and GraphQL does not:
+	// ask again with the project's current path.
+	if p := projectPath(s.MR); !byPath || g.missing && p != "" && !strings.EqualFold(p, r.Project) {
 		var err error
-		if checks, checksOK, err = fetchChecks(ctx, c, projectPath(s.MR), r.IID); err != nil {
+		if g, err = fetchChecks(ctx, c, p, r.IID); err != nil {
 			return nil, err
 		}
 	}
-	if checksOK {
-		s.Checks, s.ChecksFrom = checks, checksGraphQL
-		return s, nil
-	}
-	method, err := mergeMethod(ctx, c, s.MR.ProjectID)
-	if err != nil {
+	if err := setChecks(ctx, c, s, g); err != nil {
 		return nil, err
 	}
-	s.Checks, s.ChecksFrom = restChecks(s.MR, method), checksREST
 	return s, nil
 }
 

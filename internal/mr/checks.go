@@ -3,6 +3,7 @@ package mr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,10 +40,24 @@ const checksQuery = `query($project: ID!, $iid: String!) {
   }
 }`
 
-// fetchChecks reads the mergeability checks with GraphQL. ok is false
-// when this GitLab (or this token) cannot give them: the caller falls
-// back on REST. Transient failures are errors, as for the other reads.
-func fetchChecks(ctx context.Context, c *gitlab.Client, project string, iid int) (checks []MergeCheck, ok bool, err error) {
+// graphQLChecks is what GraphQL answered about the mergeability checks.
+type graphQLChecks struct {
+	checks []MergeCheck
+	ok     bool
+	// missing: no such project or merge request at this path. GraphQL
+	// does not follow the redirect of a renamed or moved project, as REST
+	// does.
+	missing bool
+	// refused is why GraphQL gave no checks when it answered with an
+	// error: an older GitLab without mergeabilityChecks, a query it could
+	// not run this time, or a token or a proxy that refuses GraphQL (HTTP
+	// 401 or 403) although REST works.
+	refused error
+}
+
+// fetchChecks reads the mergeability checks with GraphQL. Transient
+// failures (network, HTTP 429 and 5xx) are errors, as for the other reads.
+func fetchChecks(ctx context.Context, c *gitlab.Client, project string, iid int) (graphQLChecks, error) {
 	var data struct {
 		Project *struct {
 			MergeRequest *struct {
@@ -50,30 +65,59 @@ func fetchChecks(ctx context.Context, c *gitlab.Client, project string, iid int)
 			} `json:"mergeRequest"`
 		} `json:"project"`
 	}
-	err = c.GraphQL(ctx, checksQuery, map[string]any{"project": project, "iid": strconv.Itoa(iid)}, &data)
+	err := c.GraphQL(ctx, checksQuery, map[string]any{"project": project, "iid": strconv.Itoa(iid)}, &data)
+	// A 401 here is one that a renewed token (see gitlab.Client.Renewer)
+	// did not fix. The REST reads of the same merge request work (they
+	// are read first, or in parallel and their error wins), so the token
+	// is refused by GraphQL only: guess from REST rather than fail.
 	var gqlErr *gitlab.GraphQLError
 	switch {
-	case errors.As(err, &gqlErr), gitlab.IsStatus(err, 404), gitlab.IsStatus(err, 400):
-		return nil, false, nil
+	case errors.As(err, &gqlErr), gitlab.IsStatus(err, 404), gitlab.IsStatus(err, 400),
+		gitlab.IsStatus(err, 401), gitlab.IsStatus(err, 403):
+		return graphQLChecks{refused: err}, nil
 	case err != nil:
-		return nil, false, err
-	case data.Project == nil || data.Project.MergeRequest == nil || data.Project.MergeRequest.MergeabilityChecks == nil:
-		return nil, false, nil
+		return graphQLChecks{}, err
+	case data.Project == nil || data.Project.MergeRequest == nil:
+		return graphQLChecks{missing: true}, nil
+	case data.Project.MergeRequest.MergeabilityChecks == nil:
+		return graphQLChecks{}, nil
 	}
-	return data.Project.MergeRequest.MergeabilityChecks, true, nil
+	return graphQLChecks{checks: data.Project.MergeRequest.MergeabilityChecks, ok: true}, nil
 }
 
 // FetchChecks reads the mergeability checks of s.MR into s, as FetchWith
 // does: with GraphQL, or else guessed from the REST fields, which needs
 // s.MR read with include_diverged_commits_count.
 func FetchChecks(ctx context.Context, c *gitlab.Client, s *Snapshot) error {
-	checks, ok, err := fetchChecks(ctx, c, projectPath(s.MR), s.MR.IID)
+	g, err := fetchChecks(ctx, c, projectPath(s.MR), s.MR.IID)
 	if err != nil {
 		return err
 	}
-	if ok {
-		s.Checks, s.ChecksFrom = checks, checksGraphQL
+	return setChecks(ctx, c, s, g)
+}
+
+// checksHosts are the hosts (by name) whose GraphQL API gave mergeability
+// checks in this process: an error there later is a hiccup, not an older
+// GitLab.
+var checksHosts sync.Map
+
+// setChecks puts the checks GraphQL gave into s, or else REST's guess.
+// After an error of GraphQL on a host that gave checks before, the checks
+// are left unknown instead: REST's guess knows fewer checks, and a watch
+// would read it as checks clearing, then failing again on the next look.
+func setChecks(ctx context.Context, c *gitlab.Client, s *Snapshot, g graphQLChecks) error {
+	s.Checks, s.ChecksFrom, s.ChecksWarning = nil, checksNone, ""
+	if g.ok {
+		checksHosts.Store(c.Host.Name, true)
+		s.Checks, s.ChecksFrom = g.checks, checksGraphQL
 		return nil
+	}
+	if _, gave := checksHosts.Load(c.Host.Name); gave && g.refused != nil {
+		s.ChecksWarning = fmt.Sprintf("the merge checks could not be read this time: %v", g.refused)
+		return nil
+	}
+	if gitlab.IsStatus(g.refused, 401) || gitlab.IsStatus(g.refused, 403) {
+		s.ChecksWarning = fmt.Sprintf("GitLab refused this token on its GraphQL API (%v): the merge checks are guessed from the REST API, which names only the first failing one besides CONFLICT and NEED_REBASE", g.refused)
 	}
 	method, err := mergeMethod(ctx, c, s.MR.ProjectID)
 	if err != nil {
@@ -81,6 +125,26 @@ func FetchChecks(ctx context.Context, c *gitlab.Client, s *Snapshot) error {
 	}
 	s.Checks, s.ChecksFrom = restChecks(s.MR, method), checksREST
 	return nil
+}
+
+// BlockedOrGuessed is Blocked, or else, after a GraphQL hiccup left the
+// checks unknown (see setChecks), REST's guess: it knows CONFLICT and
+// NEED_REBASE, which an inbox must not lose for one look.
+func BlockedOrGuessed(ctx context.Context, c *gitlab.Client, s *Snapshot) ([]string, error) {
+	if failing, ok := s.Blocked(); ok {
+		return failing, nil
+	}
+	if s.ChecksFrom != checksNone || s.ChecksWarning == "" || s.MR.State != "opened" {
+		return nil, nil
+	}
+	method, err := mergeMethod(ctx, c, s.MR.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	guess := *s
+	guess.Checks, guess.ChecksFrom = restChecks(s.MR, method), checksREST
+	failing, _ := guess.Blocked()
+	return failing, nil
 }
 
 // mergeMethods caches the merge method of projects (host/id), for

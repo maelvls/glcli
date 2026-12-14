@@ -128,6 +128,7 @@ func Collect(ctx context.Context, c *gitlab.Client, o Options) (*Result, error) 
 	trusted := sync.OnceValue(func() bool { return patchIDsTrusted(ctx, c) })
 	items := make([]Item, len(mrs))
 	errs := make([]error, len(mrs))
+	checksWarnings := make([]string, len(mrs))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 6)
 	for i, x := range mrs {
@@ -141,6 +142,7 @@ func Collect(ctx context.Context, c *gitlab.Client, o Options) (*Result, error) 
 				errs[i] = err
 				return
 			}
+			checksWarnings[i] = s.ChecksWarning
 			if x.kind == "review" {
 				items[i] = reviewItemWith(s, o.People, trusted)
 			} else {
@@ -158,6 +160,12 @@ func Collect(ctx context.Context, c *gitlab.Client, o Options) (*Result, error) 
 		listed[i] = x.m
 	}
 	o.Cache.keep(o.Host, listed)
+	// The same for every merge request of the host: said once.
+	for _, w := range checksWarnings {
+		if w != "" && !slices.Contains(res.Warnings, w) {
+			res.Warnings = append(res.Warnings, w)
+		}
+	}
 	byURL := map[string]int{}
 	for i, err := range errs {
 		if err != nil {
@@ -669,7 +677,10 @@ func addBehind(ctx context.Context, c *gitlab.Client, s *mr.Snapshot, it *Item) 
 	if s.MR.Draft {
 		return nil // not trying to merge yet, as for ready_to_merge
 	}
-	failing, _ := s.Blocked()
+	failing, err := mr.BlockedOrGuessed(ctx, c, s)
+	if err != nil {
+		return err
+	}
 	var reasons []string
 	if slices.Contains(failing, "NEED_REBASE") {
 		reasons = append(reasons, "needs_rebase")

@@ -107,7 +107,7 @@ Prints {ref, url, title, state, ..., cursor, events}.`,
 			if err != nil {
 				return err
 			}
-			warnTruncated(rt, s)
+			warnSnapshot(rt, s)
 			out := struct {
 				mr.View
 				Events []mr.Event `json:"events,omitempty"`
@@ -134,9 +134,12 @@ Prints {ref, url, title, state, ..., cursor, events}.`,
 	return cmd
 }
 
-func warnTruncated(rt *cli.Runtime, s *mr.Snapshot) {
+func warnSnapshot(rt *cli.Runtime, s *mr.Snapshot) {
 	if s.DiscussionsTruncated {
 		rt.Warnf("more than 2000 discussions: only the first 2000 were read")
+	}
+	if s.ChecksWarning != "" {
+		rt.Warnf("%s", s.ChecksWarning)
 	}
 }
 
@@ -286,7 +289,7 @@ When --timeout runs out: events [], timed_out true, and mr.cursor is the
 				return err
 			}
 			if last != nil {
-				warnTruncated(rt, last)
+				warnSnapshot(rt, last)
 				res.MR = mr.NewView(last, m.people, mr.ViewOptions{MaxBodyChars: maxBody})
 				res.MR.Cursor = mr.NewCursor(last).KeepChecks(prev).Encode()
 			}
@@ -356,7 +359,7 @@ what a reply or a resolve needs.`,
 			if err := prev.Check(s); err != nil {
 				return usageError{err}
 			}
-			warnTruncated(rt, s)
+			warnSnapshot(rt, s)
 			return rt.Print(struct {
 				Ref         string          `json:"ref"`
 				URL         string          `json:"url"`
