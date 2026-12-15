@@ -25,7 +25,8 @@ type Item struct {
 	// (a to-do item about something else).
 	Kind string `json:"kind"`
 	// Reasons say why it waits on me: review_requested, new_commits,
-	// new_replies (in my threads, or mentioning me), new_comments (on my
+	// new_replies (in my threads, or mentioning me, not answered by a
+	// comment or a push of mine with new commits), new_comments (on my
 	// merge request), pipeline_failed, needs_rebase (the target branch
 	// moved and the project merges fast-forward only or rebased),
 	// conflict, ready_to_merge, and
@@ -316,21 +317,31 @@ type activity struct {
 	// seen.
 	seenAt      time.Time
 	reviewReqAt time.Time // last "requested review from @me"
-	repliesAt   time.Time // last human reply in my threads, or mention
-	commentsAt  time.Time // last human comment by someone else
-	approvedAt  time.Time // last approval, by anyone
+	// replies are the human notes in my threads, or mentioning me, after
+	// my last review: newReplies tells which my pushes answered.
+	replies    []time.Time
+	commentsAt time.Time // last human comment by someone else
+	approvedAt time.Time // last approval, by anyone
 	// pushedAt is the newest push that is not mine: I do not review my
 	// own pushes, and they must not date what waits on me.
 	pushedAt time.Time
 	// mine says, for each diff version (as in Snapshot.Versions, newest
 	// first), whether I pushed it.
 	mine []bool
+	// myPushes are my pushes, oldest first in the notes' order.
+	myPushes []myPush
+}
+
+// myPush is a push of mine: when its note was written, and the diff
+// version it made (an index in Snapshot.Versions), -1 when not known.
+type myPush struct {
+	at      time.Time
+	version int
 }
 
 func analyse(s *mr.Snapshot, p mr.People) activity {
 	var a activity
 	me := p.Me
-	var myPushes []time.Time
 	var myPushNotes []gitlab.Note
 	var otherPushes []time.Time
 	for _, d := range s.Discussions {
@@ -342,7 +353,6 @@ func analyse(s *mr.Snapshot, p mr.People) activity {
 				a.myReview = later(a.myReview, n.CreatedAt)
 			}
 			if n.Author.Username == me && mr.IsPushNote(n) {
-				myPushes = append(myPushes, n.CreatedAt)
 				myPushNotes = append(myPushNotes, n)
 			}
 			if n.System && strings.HasPrefix(n.Body, "approved this merge request") {
@@ -372,6 +382,11 @@ func analyse(s *mr.Snapshot, p mr.People) activity {
 	// shares its window.
 	foreign := false
 	a.mine = make([]bool, len(s.Versions))
+	// Which version each of my push notes made, -1 when not known.
+	madeBy := make([]int, len(myPushNotes))
+	for j := range madeBy {
+		madeBy[j] = -1
+	}
 	for i := len(s.Versions) - 1; i >= 0; i-- {
 		v := s.Versions[i]
 		var next time.Time // when the next version came, zero for the newest
@@ -379,9 +394,10 @@ func analyse(s *mr.Snapshot, p mr.People) activity {
 			next = s.Versions[i-1].CreatedAt
 		}
 		var mine time.Time
-		for _, n := range myPushNotes {
+		for j, n := range myPushNotes {
 			if pushNoteIsOf(n, s.Versions, i) {
 				mine = later(mine, n.CreatedAt)
+				madeBy[j] = i
 			}
 		}
 		if !mine.IsZero() && !next.IsZero() && !mine.Before(next) {
@@ -391,6 +407,14 @@ func analyse(s *mr.Snapshot, p mr.People) activity {
 		}
 		if mine.IsZero() {
 			mine = pushInWindow(myPushNotes, otherPushes, s.Versions, v.CreatedAt, next)
+			// The note found in the window is this version's; another note
+			// of mine there (a push whose version is not listed) is not
+			// known.
+			if j := slices.IndexFunc(myPushNotes, func(n gitlab.Note) bool {
+				return !mine.IsZero() && n.CreatedAt.Equal(mine) && !namesVersion(n, s.Versions)
+			}); j >= 0 && madeBy[j] < 0 {
+				madeBy[j] = i
+			}
 		}
 		a.mine[i] = !mine.IsZero()
 		if mine.IsZero() {
@@ -400,8 +424,9 @@ func analyse(s *mr.Snapshot, p mr.People) activity {
 			a.seenAt = later(a.seenAt, mine)
 		}
 	}
-	for _, t := range myPushes {
-		a.myLast = later(a.myLast, t)
+	for j, n := range myPushNotes {
+		a.myLast = later(a.myLast, n.CreatedAt)
+		a.myPushes = append(a.myPushes, myPush{n.CreatedAt, madeBy[j]})
 	}
 	for _, d := range s.Discussions {
 		inMine := false
@@ -415,8 +440,8 @@ func analyse(s *mr.Snapshot, p mr.People) activity {
 				continue
 			}
 			a.commentsAt = later(a.commentsAt, n.CreatedAt)
-			if (inMine || mentions(n.Body, me)) && n.CreatedAt.After(a.myLast) {
-				a.repliesAt = later(a.repliesAt, n.CreatedAt)
+			if (inMine || mentions(n.Body, me)) && n.CreatedAt.After(a.myReview) {
+				a.replies = append(a.replies, n.CreatedAt)
 			}
 		}
 	}
@@ -465,10 +490,50 @@ func reviewItemWith(s *mr.Snapshot, p mr.People, trusted func() bool) Item {
 			it.add("new_commits", at)
 		}
 	}
-	if !a.repliesAt.IsZero() {
-		it.add("new_replies", a.repliesAt)
+	if at := newReplies(s, a, trusted); !at.IsZero() {
+		it.add("new_replies", at)
 	}
 	return it
+}
+
+// newReplies returns when the last reply in my threads, or mentioning me,
+// came after my last review and the pushes of mine that answer it, or zero
+// when none did. A push of mine that brings new commits answers the
+// replies before it; one that only rebased does not (the Rebase button is
+// no answer): its version has the patch ID of the version before it, as
+// computed by GitLab. Any doubt counts the push as an answer, as before:
+// patch IDs not trusted (see patchIDsTrusted) or missing, a push note not
+// tied to a version, notes missing, a push landed while fetching.
+func newReplies(s *mr.Snapshot, a activity, trusted func() bool) time.Time {
+	var last time.Time
+	for _, t := range a.replies {
+		last = later(last, t)
+	}
+	if last.IsZero() {
+		return time.Time{}
+	}
+	cut := a.myReview
+	for _, p := range a.myPushes {
+		if p.at.After(cut) && !rebasedOnly(s, p.version, trusted) {
+			cut = p.at
+		}
+	}
+	if !last.After(cut) {
+		return time.Time{}
+	}
+	return last
+}
+
+// rebasedOnly reports whether the diff version i (an index in
+// s.Versions, -1 when not known) has the same changes as the one before
+// it, as told by trusted patch IDs. trusted is only asked when the patch
+// IDs say so.
+func rebasedOnly(s *mr.Snapshot, i int, trusted func() bool) bool {
+	if i < 0 || i+1 >= len(s.Versions) || s.Unsettled || s.DiscussionsTruncated {
+		return false
+	}
+	v, prev := s.Versions[i], s.Versions[i+1]
+	return v.PatchIDSHA != "" && v.PatchIDSHA == prev.PatchIDSHA && trusted()
 }
 
 // patchIDsTrusted reports whether the patch IDs of this GitLab tell a
