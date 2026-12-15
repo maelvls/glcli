@@ -512,14 +512,12 @@ func newReplies(s *mr.Snapshot, a activity, trusted func() bool) time.Time {
 	if last.IsZero() {
 		return time.Time{}
 	}
-	cut := a.myReview
+	// Only a push not before the last reply can answer it: trusted is not
+	// asked for the others.
 	for _, p := range a.myPushes {
-		if p.at.After(cut) && !rebasedOnly(s, p.version, trusted) {
-			cut = p.at
+		if !p.at.Before(last) && !rebasedOnly(s, p.version, trusted) {
+			return time.Time{}
 		}
-	}
-	if !last.After(cut) {
-		return time.Time{}
 	}
 	return last
 }

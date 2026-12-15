@@ -343,6 +343,18 @@ func TestMyPushAndReplies(t *testing.T) {
 	}
 }
 
+// The version of GitLab is not asked for a push of mine older than the
+// last reply: it cannot answer it.
+func TestMyRebaseBeforeTheReplyDoesNotAskWhetherTrusted(t *testing.T) {
+	s := snap("bob", note(1, "me", 3, "nit", false), pushBy(2, "me", 5), note(3, "alice", 6, "@me done", false))
+	s.Versions = []gitlab.Version{version(5, "A"), version(2, "A")}
+	asked := 0
+	got := reviewItemWith(s, me, func() bool { asked++; return true })
+	if !slices.Equal(got.Reasons, []string{"new_replies"}) || asked != 0 {
+		t.Errorf("reasons = %v, asked %d times; want new_replies, never asked", got.Reasons, asked)
+	}
+}
+
 // On my own merge requests my pushes count as before, whoever else
 // pushed in between: a push of mine answers the comments before it.
 func TestMyPushStillAnswersCommentsOnMyMergeRequest(t *testing.T) {
