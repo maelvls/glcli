@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/maelvls/glcli/internal/gitlab"
+	"github.com/maelvls/glcli/internal/mr"
 )
 
 // pushBy is the system note GitLab writes under who pushed, right after
@@ -225,19 +226,132 @@ func TestMyPushIsNotAReview(t *testing.T) {
 	}
 }
 
-// Kept as before: a push of mine after a reply clears the reply, as on my
-// own merge requests, where the push is the answer.
-func TestMyPushStillClearsReplies(t *testing.T) {
+// A push of mine that brings new commits answers the replies before it,
+// as on my own merge requests, where the push is the answer. One that
+// only rebased (the Rebase button) does not: its patch ID is that of the
+// version before it. Without patch IDs to trust, every push of mine
+// answers, as before.
+//
+// I commented at :03 on the first version, of :02 (patch A); alice
+// replied at :04 unless the notes say otherwise.
+func TestMyPushAndReplies(t *testing.T) {
 	comment := note(1, "me", 3, "nit", false)
-	s := snap("bob", comment, note(2, "alice", 4, "@me done", false), pushBy(3, "me", 5))
-	s.Versions = []gitlab.Version{version(5, "A"), version(2, "A")}
-	if got := reviewItemWith(s, me, yes); len(got.Reasons) != 0 {
-		t.Errorf("a reply before my push: reasons = %v, want none", got.Reasons)
+	reply := note(2, "alice", 4, "@me done", false)
+	opened := version(2, "A")
+	tests := []struct {
+		name     string
+		versions []gitlab.Version
+		notes    []gitlab.Note
+		edit     func(*mr.Snapshot)
+		// want is what a GitLab with trusted patch IDs gives, wantOld what
+		// an older one gives; at dates the item when it waits.
+		want, wantOld []string
+		at            int
+	}{
+		{
+			name:     "a reply, then I rebased: still a reply",
+			versions: []gitlab.Version{version(5, "A"), opened},
+			notes:    []gitlab.Note{comment, reply, pushBy(3, "me", 5)},
+			want:     []string{"new_replies"}, at: 4,
+		},
+		{
+			name:     "a reply, then I pushed a commit: answered",
+			versions: []gitlab.Version{version(5, "B"), opened},
+			notes:    []gitlab.Note{comment, reply, pushBy(3, "me", 5)},
+		},
+		{
+			name:     "a reply, then I rebased without patch IDs: answered",
+			versions: []gitlab.Version{version(5, ""), version(2, "")},
+			notes:    []gitlab.Note{comment, reply, pushBy(3, "me", 5)},
+		},
+		{
+			name:     "a reply, then I rebased, the version before mine has no patch ID: answered",
+			versions: []gitlab.Version{version(5, "A"), version(2, "")},
+			notes:    []gitlab.Note{comment, reply, pushBy(3, "me", 5)},
+		},
+		{
+			name:     "a reply, then I rebased, notes missing: answered",
+			versions: []gitlab.Version{version(5, "A"), opened},
+			notes:    []gitlab.Note{comment, reply, pushBy(3, "me", 5)},
+			edit:     func(s *mr.Snapshot) { s.DiscussionsTruncated = true },
+		},
+		{
+			name:     "a reply, then I pushed, the version before mine is not listed: answered",
+			versions: []gitlab.Version{version(5, "A")},
+			notes:    []gitlab.Note{comment, reply, pushBy(3, "me", 5)},
+		},
+		{
+			name:     "a reply, I rebased, then I pushed a commit: answered",
+			versions: []gitlab.Version{version(7, "B"), version(5, "A"), opened},
+			notes:    []gitlab.Note{comment, reply, pushBy(3, "me", 5), pushBy(4, "me", 7)},
+		},
+		{
+			name:     "I pushed a commit, a reply, then I rebased: still a reply",
+			versions: []gitlab.Version{version(8, "B"), version(5, "B"), opened},
+			notes:    []gitlab.Note{comment, pushBy(2, "me", 5), note(3, "alice", 6, "@me done", false), pushBy(4, "me", 8)},
+			want:     []string{"new_replies"}, at: 6,
+		},
+		{
+			name:     "a reply, it changed, then I rebased it: still a reply, and the change",
+			versions: []gitlab.Version{version(7, "B"), version(5, "B"), opened},
+			notes:    []gitlab.Note{comment, reply, pushBy(3, "bob", 5), pushBy(4, "me", 7)},
+			want:     []string{"new_commits", "new_replies"}, at: 5,
+			wantOld: []string{"new_commits"},
+		},
+		{
+			name:     "I rebased, then a reply: a reply",
+			versions: []gitlab.Version{version(5, "A"), opened},
+			notes:    []gitlab.Note{comment, pushBy(2, "me", 5), note(3, "alice", 6, "@me done", false)},
+			want:     []string{"new_replies"}, at: 6,
+			wantOld: []string{"new_replies"},
+		},
+		{
+			name:     "I pushed a commit, then a reply: a reply",
+			versions: []gitlab.Version{version(5, "B"), opened},
+			notes:    []gitlab.Note{comment, pushBy(2, "me", 5), note(3, "alice", 6, "@me done", false)},
+			want:     []string{"new_replies"}, at: 6,
+			wantOld: []string{"new_replies"},
+		},
 	}
-	s = snap("bob", comment, pushBy(2, "me", 5), note(3, "alice", 6, "@me done", false))
+	for _, tt := range tests {
+		for _, mode := range []struct {
+			name    string
+			trusted func() bool
+			want    []string
+		}{
+			{"patch IDs trusted", yes, tt.want},
+			{"patch IDs not trusted", func() bool { return false }, tt.wantOld},
+		} {
+			s := snap("bob", tt.notes...)
+			s.Versions = tt.versions
+			if tt.edit != nil {
+				tt.edit(s)
+			}
+			got := reviewItemWith(s, me, mode.trusted)
+			if !slices.Equal(got.Reasons, mode.want) {
+				t.Errorf("%s, %s: reasons = %v, want %v", tt.name, mode.name, got.Reasons, mode.want)
+			}
+			if len(mode.want) != 0 && !got.At.Equal(at(tt.at)) {
+				t.Errorf("%s, %s: at = %v, want %v", tt.name, mode.name, got.At, at(tt.at))
+			}
+			// Kept as before: to-do items older than any push of mine are
+			// stale.
+			if last := tt.notes[len(tt.notes)-1]; mr.IsPushNote(last) && last.Author.Username == "me" && !got.myLast.Equal(last.CreatedAt) {
+				t.Errorf("%s, %s: myLast = %v, want my last push, %v", tt.name, mode.name, got.myLast, last.CreatedAt)
+			}
+		}
+	}
+}
+
+// The version of GitLab is not asked for a push of mine older than the
+// last reply: it cannot answer it.
+func TestMyRebaseBeforeTheReplyDoesNotAskWhetherTrusted(t *testing.T) {
+	s := snap("bob", note(1, "me", 3, "nit", false), pushBy(2, "me", 5), note(3, "alice", 6, "@me done", false))
 	s.Versions = []gitlab.Version{version(5, "A"), version(2, "A")}
-	if got := reviewItemWith(s, me, yes); !slices.Equal(got.Reasons, []string{"new_replies"}) || !got.At.Equal(at(6)) {
-		t.Errorf("a reply after my push: reasons = %v at %v, want new_replies at :06", got.Reasons, got.At)
+	asked := 0
+	got := reviewItemWith(s, me, func() bool { asked++; return true })
+	if !slices.Equal(got.Reasons, []string{"new_replies"}) || asked != 0 {
+		t.Errorf("reasons = %v, asked %d times; want new_replies, never asked", got.Reasons, asked)
 	}
 }
 

@@ -121,7 +121,12 @@ or the default one), newest first:
             that keeps the patch ID of the changes does not count, and
             "at" is when the change I have not seen arrived; on older
             ones every push counts), new_replies (in a thread I took part
-            in, or mentioning me, after my last comment or push)
+            in, or mentioning me, after my last comment or push; on
+            GitLab 18.2 or newer, a push of mine that keeps the patch ID
+            of the version before it (a rebase, or reworded or squashed
+            commits) does not answer a reply, while one that changes it
+            does; on older ones, or
+            without a patch ID, every push of mine answers)
   authored  my open merge requests: new_comments (after my last comment
             or push), pipeline_failed, needs_rebase (the merge check
             NEED_REBASE fails: the target branch moved and the project
